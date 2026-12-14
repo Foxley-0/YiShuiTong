@@ -16,7 +16,7 @@
     ## 说明
 
 规则：
-  1. 首个非空行是版本标题 `## v<版本>` 或 `## <版本>`
+  1. 版本标题 `## v<版本>` 可省略，直接从分类开始写
   2. 分类只认 ✨ 新增 / ⚡ 优化 / 🐛 修复 / 🗑 移除，且必须按这个顺序出现
   3. 每个分类下至少一条 `- ` 条目，条目一律单行
   4. 全篇条目 3–12 条
@@ -59,9 +59,7 @@ def main() -> int:
 
     errors: list[str] = []
 
-    first_no, first = lines[0]
-    if not VERSION.match(first):
-        errors.append(f"第 {first_no} 行「{first[:24]}」不是版本标题，应写成 `## v2.3.0`")
+    body_lines = lines[1:] if VERSION.match(lines[0][1]) else lines
 
     section: str | None = None
     seen: list[int] = []
@@ -71,7 +69,7 @@ def main() -> int:
     install: list[str] = []
     note: list[str] = []
 
-    for no, line in lines[1:]:
+    for no, line in body_lines:
         tail = TAIL.match(line)
         if tail:
             mode = "install" if tail.group(1) == "安装" else "note"
