@@ -1,55 +1,48 @@
-# 798 小助手
+# 一水通
 
-慧生活798 的极度精简客户端。**只做一件事：扫码启动用水设备。**
+> 慧生活798 / 胖乖生活 的轻量第三方 Android 客户端：扫码启动用水设备，实时查看进度、费用与账单。
 
-没有钱包、没有积分、没有签到、没有小部件、没有推送。
-打开是登录，登录完是扫码，扫完是启动。
+[![Release](https://img.shields.io/github/v/release/Foxley-0/YiShuiTong?label=release)](https://github.com/Foxley-0/YiShuiTong/releases)
+[![Android](https://img.shields.io/badge/Android-8.0%2B-3DDC84?logo=android&logoColor=white)](https://developer.android.com)
+[![Kotlin](https://img.shields.io/badge/Kotlin-Jetpack%20Compose-7F52FF?logo=kotlin&logoColor=white)](https://kotlinlang.org)
+[![License](https://img.shields.io/github/license/Foxley-0/YiShuiTong)](LICENSE)
 
----
-
-## 为什么做这个
-
-官方客户端功能很多，但日常真正用到的只有两个动作：扫码、启动。
-剩下的模块每次都要多点几下才能进去，中间还夹着开屏广告和推送。
-
-这个版本把那些全部砍掉，只留最短路径。
+一水通（原名「798 小助手」）是一个只保留高频操作的客户端：登录、扫码、启动、看账单。
+没有钱包充值、积分任务、开屏广告和推送 SDK，界面遵循小米 HyperOS / MIUI 风格。
 
 ---
 
-## 功能
+## ✨ 功能
 
-- 手机号 + 图形验证码 + 短信验证码登录
-- 扫描设备二维码，自动提取设备编号
-- 一键启动设备
-- 启动后**在设备本体上结算**（服务端限制，App 无法停止）
+- **双平台支持**：惠生活798 与胖乖生活可同时登录，账号状态、账单、常用设备按平台隔离，互不影响。
+- **扫码启动**：使用 CameraX + ZXing 本地解码，自动识别设备二维码并启动用水设备。
+- **胖乖洗衣**：支持扫码洗衣、查看洗衣进度与结束提醒。
+- **实时进度通知**：淋浴、洗衣进行中通过系统原生通知展示进度，结束或出账后自动提醒；通知权限提供应用内引导卡片。
+- **用量与账单**：从服务端同步账单，生成本地账本，支持按月统计图表、费用明细，账单可导出与导入备份。
+- **常用设备**：记录常用设备与最近流水，常用设备一键直达。
+- **外观设置**：内置多套背景效果，界面组件全部来自 [miuix](https://github.com/YuKongA/miuix)。
+- **检查更新**：关于页内置检查更新，自动读取 Release 说明；APK 下载优先直连，失败时自动切换加速镜像。
 
-## 不提供
+## 📥 下载与安装
 
-| 模块 | 说明 |
+前往 [Releases](https://github.com/Foxley-0/YiShuiTong/releases) 下载最新 APK 安装。
+
+- 系统要求：Android 8.0（API 26）及以上
+- 首次打开需登录并同意使用须知
+- 从旧版本可直接覆盖安装，账号、账单、常用设备保留在本机
+
+## 🔐 权限说明
+
+| 权限 | 用途 |
 |---|---|
-| 钱包 / 充值 | 不涉及资金操作 |
-| 积分 / 任务 / 签到 | 全部移除 |
-| 多账户 | 只支持单账号 |
-| 桌面小部件 / 快捷磁贴 | 未实现 |
-| 消费统计 | 未实现 |
-| 推送 / 广告 / 埋点 / 崩溃上报 | 一个都没有 |
+| 相机 | 扫描设备二维码 |
+| 通知 | 用水 / 洗衣进度与结束、费用提醒 |
+| 网络 | 登录、设备控制、账单同步、检查更新 |
+| 前台服务 | 用水 / 洗衣期间保持进度看护 |
 
----
+应用无广告、无统计、无埋点、无崩溃上报；账户信息和账单只保存在本机。
 
-## 运行环境
-
-- Android 8.0（API 26）及以上
-- 需要相机权限（扫码）
-
-## 安装
-
-从 [Releases](../../releases) 下载最新 APK 直接安装。
-
-首次启动需要登录，登录后设备会记在本机，下次打开可直接扫码。
-
----
-
-## 构建
+## 🛠 构建
 
 ### 环境要求
 
@@ -57,17 +50,17 @@
 - Android SDK：`compileSdk 37`、`build-tools 35+`
 - Gradle 9.5（wrapper 已内置，无需另装）
 
-### 配置敏感参数
+### 配置参数
 
-API 网关与签名盐值通过 `secrets.properties` 注入，**该文件不进版本控制**：
+API 网关与签名盐值通过 `minimal/secrets.properties` 注入，该文件不进版本控制：
 
 ```bash
 cd minimal
 cp secrets.properties.example secrets.properties
-# 编辑并填入 API_GATEWAY 与 APP_SIGN_SALT
+# 编辑 secrets.properties，填入 API_GATEWAY 与 APP_SIGN_SALT
 ```
 
-缺少该文件仍可编译，但登录会失败（网关为空）。
+缺少该文件仍可编译，但登录会失败。
 
 ### 构建命令
 
@@ -79,10 +72,9 @@ cd minimal
 
 ### CI
 
-`.github/workflows/minimal.yml` 在推送 `dev` / `main` 的 `minimal/**` 改动时构建，
-推送 `v*` 标签时自动创建 Release 并附上 APK。
+`.github/workflows/minimal.yml` 负责构建与发布：推送 `dev` / `main` 的 `minimal/**` 改动时构建，推送 `v*` 标签时自动创建 Release 并上传 APK。
 
-需在仓库 Settings → Secrets 配置：
+需在仓库 Settings → Secrets 中配置：
 
 | Secret | 用途 |
 |---|---|
@@ -92,64 +84,40 @@ cd minimal
 | `KEYSTORE_PASSWORD` | keystore 密码 |
 | `KEY_ALIAS` | 密钥别名 |
 
----
-
-## 代码结构
+## 📁 项目结构
 
 ```
-minimal/
-├── settings.gradle.kts
-├── build.gradle.kts
-└── app/src/main/
-    ├── AndroidManifest.xml
-    ├── java/com/life798/mini/
-    │   ├── App.kt              入口，只初始化日志
-    │   ├── MainActivity.kt     单 Activity，三屏切换
-    │   ├── core/               AppLog、Prefs、数据模型
-    │   ├── net/                OkHttp 客户端、MD5 签名
-    │   ├── scan/               ZXing 解码器、二维码解析
-    │   └── ui/                 Compose 界面与 ViewModel
-    └── res/
+.
+├── minimal/                     主项目：一水通 Android 客户端
+│   ├── app/src/main/java/com/life798/mini/
+│   │   ├── App.kt               应用入口
+│   │   ├── MainActivity.kt      单 Activity 入口
+│   │   ├── core/                数据模型、登录态、会话看护、通知、账单同步
+│   │   ├── net/                 API 客户端、签名、更新检查与镜像
+│   │   ├── scan/                二维码解析、ZXing 解码
+│   │   └── ui/                  Compose 界面与 ViewModel
+│   └── app/src/main/res/
+├── app/、src/                   上游 WaterWidget 遗留源码，与 minimal 互不影响
+├── scripts/                     发版说明校验等脚本
+└── .github/workflows/           GitHub Actions 构建与发布
 ```
 
-10 个 Kotlin 文件，约 1500 行。依赖 10 个，全部是 AndroidX / OkHttp / ZXing / CameraX。
+## 🧰 技术栈
 
-### 扫码实现
+- 语言：Kotlin
+- UI：Jetpack Compose + [miuix](https://github.com/YuKongA/miuix)
+- 扫码：CameraX + ZXing
+- 网络：OkHttp
+- 存储：DataStore
 
-不依赖 ML Kit（国产设备可能没有 Google Play 服务），改用 ZXing 纯 Java 解码，代价是自己处理帧：
+## ⚠️ 免责声明
 
-- 直接读 Y 平面当灰度图，跳过 YUV→RGB 转换
-- 只解码画面中心 60%×60%，降低单帧耗时
-- 处理 `rowStride` 填充，否则宽度对不齐会整帧解不出来
-- 旋转在数据层完成（90/180/270），因为 `PlanarYUVLuminanceSource` 不支持旋转
+- 本项目为非官方第三方客户端，与慧生活798、胖乖生活及其服务提供方无关。
+- 请仅使用你本人有权访问的账户和设备，并遵守相关服务规则。
+- 项目按现状提供，不对可用性、准确性作任何保证，使用风险由使用者自行承担。
 
----
+## 📄 许可证与致谢
 
-## 隐私
-
-- 账户信息、设备编号只保存在本机
-- 无统计、无埋点、无崩溃上报
-- 应用内日志只写本地文件，需手动导出才会离开设备；token 与手机号在日志中已脱敏
-
----
-
-## 上游
-
-本项目 fork 自 [nocookies111/life-798](https://github.com/nocookies111/life-798)。
-
-仓库中 `app/` 与 `src/` 仍保留上游 WaterWidget 的源码；`minimal/` 是本项目的精简实现，两者互不影响，可分别构建。
-
----
-
-## 免责声明
-
-非官方项目，与慧生活798服务提供方无关。
-
-请仅使用你本人有权访问的账户和设备，并遵守相关服务规则。
-本项目按现状提供，不对可用性、准确性作任何保证，使用风险由使用者自行承担。
-
----
-
-## 许可证
-
-[MIT](LICENSE)
+- 许可证：[MIT](LICENSE)
+- 上游：[nocookies111/life-798](https://github.com/nocookies111/life-798)
+- UI 组件：[YuKongA/miuix](https://github.com/YuKongA/miuix)
