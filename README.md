@@ -97,7 +97,7 @@ cd minimal
 │   │   ├── scan/                二维码解析、ZXing 解码
 │   │   └── ui/                  Compose 界面与 ViewModel
 │   └── app/src/main/res/
-├── app/、src/                   上游 WaterWidget 遗留源码，与 minimal 互不影响
+├── app/、src/                   历史工程源码，与 minimal 互不影响
 ├── scripts/                     发版说明校验等脚本
 └── .github/workflows/           GitHub Actions 构建与发布
 ```
@@ -119,5 +119,4 @@ cd minimal
 ## 📄 许可证与致谢
 
 - 许可证：[MIT](LICENSE)
-- 上游：[nocookies111/life-798](https://github.com/nocookies111/life-798)
 - UI 组件：[YuKongA/miuix](https://github.com/YuKongA/miuix)
