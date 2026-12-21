@@ -31,12 +31,14 @@ class WaterApi(
 
     private val base: String = gateway.trim().trimEnd('/')
 
-    private val client: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(5, TimeUnit.SECONDS)
-        .readTimeout(10, TimeUnit.SECONDS)
-        .callTimeout(15, TimeUnit.SECONDS)
-        .retryOnConnectionFailure(false)
-        .build()
+    private val client by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(5, TimeUnit.SECONDS)
+            .readTimeout(10, TimeUnit.SECONDS)
+            .callTimeout(15, TimeUnit.SECONDS)
+            .retryOnConnectionFailure(false)
+            .build()
+    }
 
     private val jsonMedia = "application/json; charset=utf-8".toMediaType()
 

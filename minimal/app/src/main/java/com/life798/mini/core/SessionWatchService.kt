@@ -9,6 +9,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.PowerManager
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import com.life798.mini.R
@@ -58,6 +59,16 @@ class SessionWatchService : Service() {
 
     private var watchJob: Job? = null
 
+    /** 独立的分钟级通知刷新协程：不跟网络轮询绑在一起，网络慢/失败也照样按分钟更新。 */
+    private var tickerJob: Job? = null
+
+    /** 只在有设备运行时持有，熄屏后仍能按分钟刷新通知；退出即释放。 */
+    private var wakeLock: PowerManager.WakeLock? = null
+
+    /** 淋浴状态未知（网络失败），给分钟刷新协程用。 */
+    @Volatile
+    private var showerUnknown = false
+
     /** 结束态要停留几秒，到点直接 cancel，靠主线程 Handler 计时（不随服务协程被取消）。 */
     private val handler = Handler(Looper.getMainLooper())
 
@@ -72,9 +83,6 @@ class SessionWatchService : Service() {
      */
     @Volatile
     private var settling = false
-
-    /** 上一轮还在跑的洗衣会话，用来识别「这一轮结束了」。 */
-    private val seenRunning = mutableSetOf<String>()
 
     /** 没登录只在日志里说一次，别每分钟刷。 */
     private var laundryTokenWarned = false
@@ -92,9 +100,21 @@ class SessionWatchService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val shower = sessionStore.load()
-        val laundry = runningLaundry()
+        val allLaundry = allSessions()
+        val laundry = allLaundry.filter { it.running }
+        val pendingEnd = allLaundry.filter {
+            it.phase == LaundryPhase.Ended && it.endNotifiedAtMillis == null
+        }
 
         if (shower == null && laundry.isEmpty()) {
+            if (pendingEnd.isNotEmpty()) {
+                // 洗衣在界面进程里先一步结束了：补发「衣服可以取了」并留在通知栏
+                val ok = postPendingEndNotification(pendingEnd)
+                val keep = ok && notificationsEnabled()
+                AppLog.i(TAG, "补发洗衣结束通知 ${pendingEnd.size} 条 detach=$keep")
+                shutdown(detach = keep)
+                return START_NOT_STICKY
+            }
             // startForegroundService 要求 5 秒内必须进前台，先顶上再退
             if (!promoteFg(SessionNotify.ID_SHOWER, idleNotification())) {
                 AppLog.e(TAG, "进前台失败，服务退出")
@@ -111,13 +131,17 @@ class SessionWatchService : Service() {
             return START_STICKY
         }
 
+        // 只有卡片有活动时才持有唤醒锁，全部结束退出时释放
+        acquireWakeLock()
+
         if (watchJob?.isActive == true && intent?.action != ACTION_FINISH) {
             // 已经在看护：只把通知刷成最新状态，不重启循环
-            render(shower, laundry, unknown = false)
+            render(shower, laundry, showerUnknown)
             return START_STICKY
         }
 
         watchJob?.cancel()
+        tickerJob?.cancel()
 
         if (intent?.action == ACTION_FINISH && shower != null) {
             // 界面里点了关水：直接进结算，通知不闪断
@@ -129,21 +153,25 @@ class SessionWatchService : Service() {
             watchJob = scope.launch {
                 if (handleShowerEnd(shower)) watch()
             }
+            tickerJob = scope.launch { tickerLoop() }
             return START_NOT_STICKY
         }
 
-        if (!render(shower, laundry, unknown = false)) {
+        if (!render(shower, laundry, showerUnknown)) {
             AppLog.e(TAG, "进前台失败，服务退出")
             shutdown()
             return START_NOT_STICKY
         }
         watchJob = scope.launch { watch() }
+        tickerJob = scope.launch { tickerLoop() }
         AppLog.i(TAG, "开始看护 shower=${shower?.deviceId ?: "-"} laundry=${laundry.size}")
         return START_STICKY
     }
 
     override fun onDestroy() {
         watchJob?.cancel()
+        tickerJob?.cancel()
+        releaseWakeLock()
         scope.cancel()
         super.onDestroy()
     }
@@ -154,6 +182,7 @@ class SessionWatchService : Service() {
 
     private suspend fun watch() {
         var unknown = false
+        showerUnknown = false
         // 连续几次看到「没出水」。启动瞬间设备可能还没起水，一次结论不足以下判断
         var notRunningStreak = 0
         while (coroutineContext.isActive) {
@@ -163,6 +192,7 @@ class SessionWatchService : Service() {
                 if (token == null) {
                     if (!unknown) AppLog.w(TAG, "没有 798 登录态，无法核对设备状态")
                     unknown = true
+                    showerUnknown = true
                 } else {
                     when (val r = api.devStatus(token, shower.deviceId)) {
                         is ApiResult.Ok -> {
@@ -176,6 +206,7 @@ class SessionWatchService : Service() {
                                 !sameSession -> {
                                     AppLog.i(TAG, "会话已换人 running=${st.running} → 结算")
                                     unknown = false
+                                    showerUnknown = false
                                     notRunningStreak = 0
                                     if (!handleShowerEnd(shower)) return
                                     continue
@@ -184,6 +215,7 @@ class SessionWatchService : Service() {
                                 st.running -> {
                                     if (unknown) AppLog.i(TAG, "状态恢复")
                                     unknown = false
+                                    showerUnknown = false
                                     notRunningStreak = 0
                                 }
 
@@ -194,6 +226,7 @@ class SessionWatchService : Service() {
                                     if (notRunningStreak >= 2 || graceOver) {
                                         AppLog.i(TAG, "设备已停（第 $notRunningStreak 次确认）→ 结算")
                                         unknown = false
+                                        showerUnknown = false
                                         notRunningStreak = 0
                                         if (!handleShowerEnd(shower)) return
                                         continue
@@ -207,6 +240,7 @@ class SessionWatchService : Service() {
                             // 网络失败不代表水停了：不清会话，只在通知上标一下
                             if (!unknown) AppLog.w(TAG, "状态查询失败: ${r.message}")
                             unknown = true
+                            showerUnknown = true
                         }
                     }
                 }
@@ -215,7 +249,15 @@ class SessionWatchService : Service() {
             val running = pollLaundry()
             val leftShower = sessionStore.load()
             if (leftShower == null && running.isEmpty()) {
-                // 洗衣刚结束：结束态要留在通知栏等用户确认，退出时只解绑不删除
+                // 洗衣刚结束：先补发结束态（不管是谁先查到结束），再退出
+                val pending = pendingEnded()
+                if (pending.isNotEmpty()) {
+                    val ok = postPendingEndNotification(pending)
+                    val keep = ok && notificationsEnabled()
+                    AppLog.i(TAG, "没有在跑的设备，发出结束通知 detach=$keep")
+                    return shutdown(detach = keep)
+                }
+                // 结束态要留在通知栏等用户确认，退出时只解绑不删除
                 val keepEnd = fgId == SessionNotify.ID_LAUNDRY &&
                     System.currentTimeMillis() - lastLaundryEndAt < END_ACK_WINDOW_MS
                 AppLog.i(TAG, "没有在跑的设备，服务退出 detach=$keepEnd")
@@ -224,6 +266,48 @@ class SessionWatchService : Service() {
             render(leftShower, running, unknown)
             delay(POLL_INTERVAL_MS)
         }
+    }
+
+    /**
+     * 分钟级通知刷新。
+     *
+     * 与网络轮询分开：网络慢、超时（最坏 15 秒）或失败都不会拖住通知时间。
+     * 每次对齐到整分钟边界刷新；如果最近一单的预计结束时间在分钟边界之前，
+     * 到点也会补刷一次，让「剩 N 分」能及时变成「即将结束」。
+     */
+    private suspend fun tickerLoop() {
+        while (coroutineContext.isActive) {
+            val now = System.currentTimeMillis()
+            val nextMinute = now + (MINUTE_MS - now % MINUTE_MS)
+            val laundry = runningLaundry()
+            val soonestEnd = laundry.mapNotNull { it.expectedEndMillis }
+                .filter { it > now }
+                .minOrNull()
+            val target = minOf(nextMinute, soonestEnd ?: Long.MAX_VALUE)
+            delay((target - now).coerceAtLeast(250L))
+            if (settling) continue
+            val shower = sessionStore.load()
+            val running = runningLaundry()
+            if (shower == null && running.isEmpty()) continue
+            render(shower, running, showerUnknown)
+            AppLog.d(TAG, "通知定时刷新 shower=${shower != null} laundry=${running.size}")
+        }
+    }
+
+    private fun acquireWakeLock() {
+        if (wakeLock?.isHeld == true) return
+        runCatching {
+            val pm = getSystemService(PowerManager::class.java)
+            wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "life798:session-watch").apply {
+                setReferenceCounted(false)
+                acquire(WAKE_LOCK_TIMEOUT_MS)
+            }
+        }.onFailure { AppLog.w(TAG, "获取唤醒锁失败: ${it.message}") }
+    }
+
+    private fun releaseWakeLock() {
+        runCatching { wakeLock?.takeIf { it.isHeld }?.release() }
+        wakeLock = null
     }
 
     // ---------------- 淋浴结算 ----------------
@@ -431,8 +515,16 @@ class SessionWatchService : Service() {
 
     // ---------------- 洗衣 ----------------
 
+    private fun allSessions(): List<LaundrySession> =
+        runCatching { laundryStore.load() }.getOrDefault(emptyList())
+
     private fun runningLaundry(): List<LaundrySession> =
-        runCatching { laundryStore.load().filter { it.running } }.getOrDefault(emptyList())
+        allSessions().filter { it.running }
+
+    private fun pendingEnded(): List<LaundrySession> =
+        allSessions().filter {
+            it.phase == LaundryPhase.Ended && it.endNotifiedAtMillis == null
+        }
 
     /**
      * 拉一次所有在跑的洗衣订单，写回本地记录。
@@ -472,23 +564,7 @@ class SessionWatchService : Service() {
             }
         }
 
-        val nowRunning = runningLaundry()
-        val nowIds = nowRunning.mapTo(HashSet()) { it.sessionId }
-
-        // 上一轮在跑、这一轮不在跑 → 结束了，补一条结束态
-        val endedIds = seenRunning - nowIds
-        if (endedIds.isNotEmpty()) {
-            val all = runCatching { laundryStore.load() }.getOrDefault(emptyList())
-            endedIds.forEach { id ->
-                val s = all.firstOrNull { it.sessionId == id } ?: return@forEach
-                if (s.phase == LaundryPhase.Ended) postLaundryEnd(s)
-            }
-            lastLaundryEndAt = System.currentTimeMillis()
-        }
-
-        seenRunning.clear()
-        seenRunning.addAll(nowIds)
-        return nowRunning
+        return runningLaundry()
     }
 
     /**
@@ -504,12 +580,15 @@ class SessionWatchService : Service() {
             (d.deviceId.isNotBlank() && d.deviceId != current.deviceId)
         ) return
 
-        val phase = when (d.status) {
+        val mapped = when (d.status) {
             3 -> LaundryPhase.Ended
-            1 -> if (current.phase == LaundryPhase.Starting) LaundryPhase.Closed else current.phase
+            1 -> LaundryPhase.Closed
             2 -> LaundryPhase.Running
             else -> current.phase
         }
+        val stale = (mapped == LaundryPhase.Starting || mapped == LaundryPhase.Running) &&
+            System.currentTimeMillis() - current.startedAtMillis > STALE_RUNNING_TTL_MS
+        val phase = if (stale) LaundryPhase.Closed else mapped
         val next = current.copy(
             phase = phase,
             expectedEndMillis = d.expectedEndMillis ?: current.expectedEndMillis,
@@ -520,6 +599,7 @@ class SessionWatchService : Service() {
             deviceName = d.deviceName.ifBlank { current.deviceName },
             shopName = d.shopName.ifBlank { current.shopName },
             skuName = d.program.ifBlank { current.skuName },
+            contacts = d.contacts.ifEmpty { current.contacts },
         )
         if (next == current) return
 
@@ -534,15 +614,42 @@ class SessionWatchService : Service() {
      *
      * 衣服还在机器里，这条消息不能被 5 秒后自动收走 —— 服务退出时用
      * `STOP_FOREGROUND_DETACH` 把它留在通知栏，去掉前台服务的绑定但不删除。
+     *
+     * 结束可能由界面进程的 20 秒轮询先发现并写盘，也可能由服务自己的 60 秒轮询发现，
+     * 所以这里不看「谁先看到」，而是查本地还有哪些已结束但没发过通知的单补发。
      */
-    private fun postLaundryEnd(s: LaundrySession) {
-        val n = laundryEndNotification(s, SessionNotify.canPromote(this))
-        SessionNotify.post(this, SessionNotify.ID_LAUNDRY, n)
-        AppLog.i(TAG, "洗衣结束通知 ${s.orderNo.takeLast(8)}（等待用户确认）")
+    private fun postPendingEndNotification(pending: List<LaundrySession>): Boolean {
+        val target = pending.maxByOrNull {
+            it.finishedAtMillis ?: it.expectedEndMillis ?: it.startedAtMillis
+        } ?: return false
+        val n = laundryEndNotification(target, SessionNotify.canPromote(this))
+        val ok = promoteFg(SessionNotify.ID_LAUNDRY, n)
+        if (!ok) return false
+        markEndNotified(pending.map { it.sessionId })
+        lastLaundryEndAt = System.currentTimeMillis()
+        AppLog.i(TAG, "洗衣结束通知 ${target.orderNo.takeLast(8)}（等待用户确认）")
+        return true
+    }
+
+    private fun markEndNotified(ids: Collection<String>) {
+        if (ids.isEmpty()) return
+        val now = System.currentTimeMillis()
+        val list = allSessions()
+        var changed = false
+        val next = list.map { s ->
+            if (s.sessionId in ids && s.endNotifiedAtMillis == null) {
+                changed = true
+                s.copy(endNotifiedAtMillis = now)
+            } else {
+                s
+            }
+        }
+        if (changed) laundryStore.save(next)
     }
 
     // ---------------- 通知内容 ----------------
 
+    @Synchronized
     private fun render(
         shower: DeviceSession?,
         laundry: List<LaundrySession>,
@@ -683,13 +790,14 @@ class SessionWatchService : Service() {
 
         val soonest = laundry.filter { it.expectedEndMillis != null }
             .minByOrNull { it.expectedEndMillis!! }
+        val near = soonest?.let { remainText(it) }
         return SessionNotify.buildLive(
             ctx = this,
             channel = SessionNotify.CHANNEL_RUNNING,
             title = "洗衣中",
             text = "${laundry.size} 台运行中" +
-                (soonest?.let { " · 最近 ${timeText(it.expectedEndMillis!!)} 结束" } ?: ""),
-            shortText = "洗衣 ${laundry.size} 台",
+                (near?.let { " · 最近$it" } ?: ""),
+            shortText = near ?: "洗衣 ${laundry.size} 台",
             startedAt = null,
             promote = promote,
             iconRes = R.drawable.ic_notify_washer,
@@ -733,7 +841,14 @@ class SessionWatchService : Service() {
      * 失败只记日志并返回 false：`startForeground` 抛异常会让服务直接崩，
      * 崩了就没有人看护、记录也清不掉。
      */
+    @Synchronized
     private fun promoteFg(id: Int, n: Notification): Boolean {
+        // 同一条前台通知只做原地更新，避免每分钟重复 startForeground
+        if (fgId == id) {
+            return runCatching { NotificationManagerCompat.from(this).notify(id, n) }
+                .onFailure { AppLog.w(TAG, "更新通知失败 id=$id: ${it.message}") }
+                .isSuccess
+        }
         val ok = runCatching {
             if (Build.VERSION.SDK_INT >= 34) {
                 startForeground(id, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
@@ -756,6 +871,8 @@ class SessionWatchService : Service() {
      */
     private fun shutdown(detach: Boolean = false) {
         watchJob?.cancel()
+        tickerJob?.cancel()
+        releaseWakeLock()
         // 通知不可见时 detach 没有意义：留一条用户看不见、「知道了」也点不到的通知
         val keep = detach && notificationsEnabled()
         if (Build.VERSION.SDK_INT >= 24) {
@@ -764,6 +881,7 @@ class SessionWatchService : Service() {
             @Suppress("DEPRECATION")
             stopForeground(!keep)
         }
+        fgId = 0
         stopSelf()
     }
 
@@ -806,6 +924,15 @@ class SessionWatchService : Service() {
 
         /** 有会话就每分钟核对一次；洗衣也是这个节奏。 */
         private const val POLL_INTERVAL_MS = 60_000L
+
+        /** 分钟级通知刷新间隔。 */
+        private const val MINUTE_MS = 60_000L
+
+        /** 单次唤醒锁上限：洗衣一般 30~60 分钟，3 小时足够兜底，异常时自动释放。 */
+        private const val WAKE_LOCK_TIMEOUT_MS = 3 * 60 * 60 * 1000L
+
+        /** 进行中超过 10 小时视为异常会话，直接收掉。 */
+        private const val STALE_RUNNING_TTL_MS = 10L * 60 * 60 * 1000L
 
         /** 结束态在通知栏 / 岛上停留的时长。 */
         private const val END_LINGER_MS = 5_000L

@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 系统启动和联网等待共用同一轮廓。Android 12+ 动画图标规范：432dp 画布，内侧 288dp 圆形可见区；
+     内容按原始 288 坐标系绘制，整体居中平移 (72,45) 落入 288dp 可见圆。 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="432dp"
+    android:height="432dp"
+    android:viewportWidth="432"
+    android:viewportHeight="432">
+    <group android:name="rootGroup" android:translateX="72" android:translateY="45">
+        <group android:name="dropGroup" android:pivotX="144" android:pivotY="172">
+            <path
+                android:fillColor="@color/splash_icon_color"
+                android:pathData="M144,65 C144,65 182,110 182,134 A38,38 0 1 1 106,134 C106,110 144,65 144,65 Z" />
+        </group>
+        <group android:name="waveMain" android:pivotX="144">
+            <path
+                android:strokeColor="@color/splash_icon_color"
+                android:strokeWidth="10"
+                android:strokeLineCap="round"
+                android:pathData="M84,190 Q114,175 144,190 T204,190" />
+        </group>
+        <group android:name="waveLower" android:pivotX="144">
+            <path
+                android:strokeColor="@color/splash_icon_color"
+                android:strokeAlpha="0.46"
+                android:strokeWidth="9"
+                android:strokeLineCap="round"
+                android:pathData="M99,214 Q121.5,203 144,214 T189,214" />
+        </group>
+        <group android:name="titleGroup" android:alpha="0">
+            <path
+                android:fillColor="@color/splash_title_color"
+                android:pathData="M75.22 255.86H116.5V258.16H75.22Z M141.31 234.02H145.92V252.45L164.93 270.21L161.76 271.89L145.92 257.1V277.02L136.85 274.53L138.1 272.32L141.31 273.18ZM162.19 243.23 164.98 245.06 152.02 255.04 149.23 253.22ZM122.59 251.49V249.18H139.15L126.24 270.98L122.3 269.82L133.1 251.49Z M177.55 234.5 182.69 245.82 178.56 246.78 173.42 235.46ZM192.96 239.92 200.21 244.19 205.1 238.67H185.9V236.37H211.92L203.38 246.06L204.38 246.64H210.96V269.87L203.86 269.34L204.24 267.04L206.35 267.18V263.54H200.98V269.82H196.37V263.54H191.14V269.82H186.53V246.11H191.14V246.64H198.62L190.66 241.94ZM196.37 254.42V248.94H191.14V254.42ZM200.98 254.42H206.35V248.94H200.98ZM197.38 273.81 212.4 271.94 212.98 274.24 197.47 276.21 171.7 273.62 177.22 267.28 173.57 261.66 178.8 251.54H171.26V249.23H184.56L178.18 261.66L181.92 267.38L177.94 271.89ZM191.14 256.72V261.23H196.37V256.72ZM200.98 256.72V261.23H206.35V256.72Z" />
+        </group>
+    </group>
+</vector>

@@ -2,6 +2,7 @@ package com.life798.mini
 
 import android.app.Activity
 import android.graphics.Color as AndroidColor
+import android.os.Build
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -18,6 +19,7 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -42,7 +44,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
@@ -51,6 +52,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
+import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.life798.mini.core.AppLog
 import com.life798.mini.core.Platform
@@ -70,6 +72,7 @@ import com.life798.mini.ui.AppearanceScreen
 import com.life798.mini.ui.BillTransferScreen
 import com.life798.mini.ui.LoginScreen
 import com.life798.mini.ui.PangguaiWashingScreen
+import com.life798.mini.ui.LaundryHistoryScreen
 import com.life798.mini.ui.LoginMode
 import com.life798.mini.ui.MainTabsPagerState
 import com.life798.mini.ui.MiniTheme
@@ -77,7 +80,10 @@ import com.life798.mini.ui.components.LocalBarBlurBackdrop
 import com.life798.mini.ui.components.liquid.IosLiquidGlassNavigationBar
 import top.yukonga.miuix.kmp.basic.NavigationItem
 import com.life798.mini.ui.ScanScreen
+import com.life798.mini.ui.ScanTarget
 import com.life798.mini.ui.SettingsScreen
+import com.life798.mini.ui.StartupIndicator
+import com.life798.mini.ui.installWaterSplash
 import com.life798.mini.ui.StartScreen
 import com.life798.mini.ui.UsingScreen
 import com.life798.mini.ui.THEME_DARK
@@ -93,7 +99,6 @@ import com.life798.mini.ui.isDarkTheme
 import com.life798.mini.ui.PangguaiStartScreen
 import top.yukonga.miuix.kmp.basic.Button
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
-import top.yukonga.miuix.kmp.basic.CircularProgressIndicator
 import top.yukonga.miuix.kmp.basic.FloatingNavigationBar
 import top.yukonga.miuix.kmp.basic.FloatingNavigationBarItem
 import top.yukonga.miuix.kmp.basic.FloatingToolbarDefaults
@@ -108,6 +113,7 @@ import top.yukonga.miuix.kmp.icon.extended.Scan
 import top.yukonga.miuix.kmp.icon.extended.Settings
 import top.yukonga.miuix.kmp.overlay.OverlayDialog
 import top.yukonga.miuix.kmp.theme.MiuixTheme
+import com.umeng.message.PushAgent
 
 /**
  * 底栏页号。0 扫描 / 1 用量 / 2 设置。
@@ -128,7 +134,7 @@ private const val PAGE_COUNT = 3
  *
  * 返回键只做一件事：出栈。所有页面都不再自己挂 BackHandler。
  */
-private enum class Route { TABS, START, USING, ABOUT, THEME, REFERENCES, BILL_DATA, ADD_ACCOUNT, PANGGUAI_START, PANGGUAI_WASHING, PANGGUAI_WATER_START, PANGGUAI_WATER_USING }
+private enum class Route { TABS, START, USING, ABOUT, THEME, REFERENCES, BILL_DATA, ADD_ACCOUNT, PANGGUAI_START, PANGGUAI_WASHING, LAUNDRY_HISTORY, PANGGUAI_WATER_START, PANGGUAI_WATER_USING }
 
 private val RouteStackSaver = listSaver<List<String>, String>(
     save = { it },
@@ -141,10 +147,16 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // 如有隐私弹窗，请移到用户同意隐私政策后再调用
+        PushAgent.getInstance(this).onAppStart()
+        // 在 Compose 首次布局前并发启动校验和识别模型预热。
+        val vm = ViewModelProvider(this)[AppViewModel::class.java]
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            installWaterSplash(vm.ui)
+        }
         enableEdgeToEdge()
 
         setContent {
-            val vm: AppViewModel = viewModel()
             val state by vm.ui.collectAsState()
             val prefs = remember { UiPrefs(this) }
 
@@ -324,9 +336,9 @@ private fun MiniApp(
         }
     }
 
-    // 冷启动对账成功（服务端确认还在出水）→ 直接回到用水页。
     // 胖乖用水启动成功 → 原地把启动页换成用水页（不进栈，返回不会退回旧启动页）
-    LaunchedEffect(waterState.phase, stack) {        if (waterState.phase == PgWaterPhase.RUNNING &&
+    LaunchedEffect(waterState.phase, stack) {
+        if (waterState.phase == PgWaterPhase.RUNNING &&
             stack.lastOrNull() == Route.PANGGUAI_WATER_START.name
         ) {
             AppLog.i("Nav", "胖乖用水启动成功，启动页 → 用水页")
@@ -353,7 +365,9 @@ private fun MiniApp(
     // 用 sessionRestoreTick 而不是 session 本身当键：这是**一次性**信号，
     // 用户自己从用水页返回后不会被立刻拽回去。
     LaunchedEffect(state.sessionRestoreTick) {
-        if (state.sessionRestoreTick > 0 && state.loggedIn) {
+        if (state.sessionRestoreTick > 0 && state.loggedIn && stack.isEmpty() &&
+            tabs.selectedPage == PAGE_SCAN && !CameraController.isScanning()
+        ) {
             AppLog.i("Nav", "认领到未结算会话，进入用水页")
             navForward = true
             stack = listOf(Route.USING.name)
@@ -400,6 +414,8 @@ private fun MiniApp(
         if (top == Route.PANGGUAI_WASHING.name) vm.closeWashing()
         // 离开胖乖用水启动页：清掉预检，但不影响已启动的运行态会话
         if (top == Route.PANGGUAI_WATER_START.name) waterVm.dismiss()
+        // 离开用水页：已结束时清掉状态，避免残留影响下一次扫码分流；运行中保留会话
+        if (top == Route.PANGGUAI_WATER_USING.name) waterVm.dismiss()
         return true
     }
 
@@ -490,6 +506,8 @@ private fun MainScaffold(
     onAccentMode: (Int) -> Unit,
     onBottomBarStyle: (Int) -> Unit
 ) {
+    // 系统开屏已经在上层展示水滴。初次直接构建目标页，跳过第二次淡入。
+    if (!state.ready && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) return
     val current = stack.lastOrNull()
     // 底栏只在「已登录 + 停在 TABS 根」时出现；登录页、加载页、二级页都不该有
     val isTabs = current == null && state.ready && state.loggedIn
@@ -500,7 +518,7 @@ private fun MainScaffold(
         bottomBar = {
             AnimatedVisibility(
                 visible = isTabs,
-                enter = slideInVertically(tween(260)) { it } + fadeIn(tween(180)),
+                enter = slideInVertically(tween(180)) { it / 2 } + fadeIn(tween(130)),
                 exit = slideOutVertically(tween(200)) { it } + fadeOut(tween(140))
             ) {
                 BottomBar(
@@ -529,13 +547,19 @@ private fun MainScaffold(
                     else -> Phase.MAIN
                 },
                 transitionSpec = {
-                    (fadeIn(tween(260)) + slideInVertically(tween(260)) { it / 28 }) togetherWith
-                        fadeOut(tween(180))
+                    if (initialState == Phase.LOADING) {
+                        // 校验完成就进入目标页；开屏标记用短暂的放大淡出收尾，不等待动画。
+                        fadeIn(tween(280)) togetherWith
+                            (fadeOut(tween(280)) + scaleOut(tween(280), targetScale = 1.035f))
+                    } else {
+                        (fadeIn(tween(260)) + slideInVertically(tween(260)) { it / 28 }) togetherWith
+                            fadeOut(tween(180))
+                    }
                 },
                 label = "phase"
             ) { phase ->
                 when (phase) {
-                    Phase.LOADING -> Loading()
+                    Phase.LOADING -> StartupIndicator()
                     Phase.LOGIN -> LoginScreen(
                         state = state,
                         platform = state.loginTarget,
@@ -691,6 +715,20 @@ private fun MainContent(
                 }
             )
 
+            // 洗衣记录：取衣后仍可查订单号、联系商家
+            Route.LAUNDRY_HISTORY.name -> LaundryHistoryScreen(
+                sessions = state.laundrySessions,
+                onBack = onBack,
+                onOpen = { session ->
+                    // 历史已取衣订单不再自动打一次 /order/detail，避免旧单报错；运行中/待取衣仍刷新
+                    vm.openWashing(
+                        session.sessionId,
+                        refresh = session.running || session.pickedUpAtMillis == null,
+                    )
+                    onPush(Route.PANGGUAI_WASHING)
+                }
+            )
+
             Route.USING.name -> UsingScreen(
                 view = state.toWaterUi(),
                 onBack = onBack,
@@ -757,9 +795,7 @@ private fun MainContent(
             else -> {
                 HorizontalPager(
                     state = pagerState,
-                    // 相邻页提前组合：手指刚拖动时对面那页已经有内容，
-                    // 不会出现「滑过去先白一下」——这也是跟手感的一部分
-                    beyondViewportPageCount = 1,
+                    // 让 Pager 按滑动方向预取，不在扫码首帧同步构建用量页和图表。
                     key = { it },
                     // AndroidView 默认不裁剪，相机会溢出到相邻页上，看起来像两页重叠
                     modifier = Modifier
@@ -776,13 +812,26 @@ private fun MainContent(
                                 state = state,
                                 onEnter = vm::clearMessage,
                                 onDecoded = { raw ->
-                                    when (val r = QrParser.parse(raw)) {
+                                    val parsed = QrParser.parse(raw)
+                                    // 扫到非用水码：清掉上一台用水设备的预检 / 已结束状态（运行中的不动）
+                                    if (parsed !is QrResult.PangguaiWater &&
+                                        !waterVm.state.value.running
+                                    ) {
+                                        waterVm.dismiss()
+                                    }
+                                    when (parsed) {
                                         is QrResult.PangguaiWater -> {
                                             // 用水设备码直接交给独立 ViewModel，不经过 AppViewModel
-                                            waterVm.onScan(r.sn)
-                                            true
+                                            vm.clearPangguaiWasher()
+                                            waterVm.onScan(parsed.sn)
+                                            ScanTarget.PANGGUAI_WATER
                                         }
-                                        else -> vm.onQrDecoded(raw)
+                                        is QrResult.Pangguai -> {
+                                            if (vm.onQrDecoded(raw)) ScanTarget.PANGGUAI_WASHER else null
+                                        }
+                                        else -> {
+                                            if (vm.onQrDecoded(raw)) ScanTarget.HUI798 else null
+                                        }
                                     }
                                 },
                                 bottomInset = bottomInset,
@@ -792,27 +841,20 @@ private fun MainContent(
                                     vm.beginAddAccount(platform)
                                     onPush(Route.ADD_ACCOUNT)
                                 },
-                                // 扫的还是正在出水的那台设备 → 直接回用水页，
-                                // 别让用户对着一个「启动」按钮再点一次
-                                onScanned = {
-                                    // 扫到胖乖码时 ViewModel 已经落下 pangguaiWasher 卡片，
-                                    // 留在扫码页点「启动桶自洁」，绝不进 798 的启动页。
-                                    // 这里读 StateFlow 的实时值而不是 compose 的 state 快照，
-                                    // 避免重组还没发生就误判成 798。
-                                    if (waterVm.state.value.pending) {
-                                        onPush(Route.PANGGUAI_WATER_START)
-                                    } else if (vm.ui.value.pangguaiWasher != null) {
-                                        // 胖乖洗衣机仍是原来那套程序选择页
-                                        onPush(Route.PANGGUAI_START)
-                                    } else {
-                                        val active = state.session
-                                        onPush(
-                                            if (active != null && active.deviceId == state.deviceId) {
-                                                Route.USING
-                                            } else {
-                                                Route.START
-                                            }
-                                        )
+                                // 路由只看这次解码给出的目标，不再读各 ViewModel 的残留状态
+                                onScanned = { target ->
+                                    when (target) {
+                                        ScanTarget.PANGGUAI_WATER ->
+                                            onPush(Route.PANGGUAI_WATER_START)
+
+                                        ScanTarget.PANGGUAI_WASHER ->
+                                            onPush(Route.PANGGUAI_START)
+
+                                        ScanTarget.HUI798 -> {
+                                            val cur = vm.ui.value
+                                            val sameDevice = cur.session?.deviceId == cur.deviceId
+                                            onPush(if (sameDevice) Route.USING else Route.START)
+                                        }
                                     }
                                 },
                                 // 胖乖的运行态：三处卡片要和 798 一视同仁，必须喂进来
@@ -825,6 +867,7 @@ private fun MainContent(
                                     onPush(Route.PANGGUAI_WASHING)
                                 },
                                 onDismissPickup = vm::dismissAllLaundryPickup,
+                                onOpenLaundryHistory = { onPush(Route.LAUNDRY_HISTORY) },
                                 // 点任意一张设备卡：卡片只回传「是谁」，去哪一页在这里分流。
                                 // 三条链路各走各的，卡片本身不知道洗衣和淋浴有什么区别。
                                 onOpenDevice = { item ->
@@ -836,11 +879,14 @@ private fun MainContent(
                                         item.platform == Platform.PANGGUAI &&
                                             (item.kind == DeviceKind.WASHER ||
                                                 item.kind == DeviceKind.WASHER_DONE) -> {
-                                            val live = state.laundrySessions.firstOrNull {
-                                                (it.running || it.phase == LaundryPhase.Ended) &&
+                                            // 同一台机器可能还留着上一单的取衣记录，优先打开当前订单。
+                                            // 已取衣的历史单不参与：点常用设备应该重新启动/看当前单，不能被旧单拦住
+                                            val live = state.laundrySessions.filter {
+                                                (it.running || (it.phase == LaundryPhase.Ended &&
+                                                    it.pickedUpAtMillis == null)) &&
                                                     (it.nqt == item.deviceId ||
                                                         it.deviceId == item.deviceId)
-                                            }
+                                            }.maxWithOrNull(compareBy({ it.running }, { it.startedAtMillis }))
                                             if (live != null) {
                                                 vm.openWashing(live.sessionId)
                                                 onPush(Route.PANGGUAI_WASHING)
@@ -849,10 +895,19 @@ private fun MainContent(
                                                 onPush(Route.PANGGUAI_START)
                                             }
                                         }
-                                        // 胖乖饮水 / 淋浴：交给独立的用水 ViewModel
+                                        // 胖乖饮水 / 淋浴：正在使用的卡直接回用水页，不重新预检
+                                        // （运行中的卡填的是 deviceId，不是 scan 要的 SN）
                                         item.platform == Platform.PANGGUAI -> {
-                                            waterVm.onScan(item.deviceId)
-                                            onPush(Route.PANGGUAI_WATER_START)
+                                            val ws = waterVm.state.value
+                                            val d = ws.device
+                                            val sameRunning = ws.running && d != null &&
+                                                (d.deviceId == item.deviceId || d.sn == item.deviceId)
+                                            if (sameRunning) {
+                                                onPush(Route.PANGGUAI_WATER_USING)
+                                            } else {
+                                                waterVm.onScan(item.deviceId)
+                                                onPush(Route.PANGGUAI_WATER_START)
+                                            }
                                         }
                                         // 798：编号当二维码原文喂回去，复用整套解析
                                         else -> {
@@ -916,12 +971,5 @@ private fun MainContent(
         context.openLink(url)
         vm.consumeDownloadUrl()
         vm.dismissUpdate()
-    }
-}
-
-@Composable
-private fun Loading() {
-    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-        CircularProgressIndicator()
     }
 }

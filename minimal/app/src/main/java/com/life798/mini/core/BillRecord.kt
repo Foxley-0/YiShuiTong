@@ -64,7 +64,7 @@ data class BillRecord(
 data class BillTotals(val liters: Double, val yuan: Double)
 
 /** 一次导入的结果：新增多少条、已有多少条（已存在的只补字段，不重复计数）。 */
-data class BillImportCount(val added: Int, val existed: Int) {
+data class BillImportCount(val added: Int, val existed: Int, val updated: Int = 0) {
     val total: Int get() = added + existed
 }
 
@@ -239,6 +239,7 @@ class BillStore(
         val current = read().associateBy { it.id }.toMutableMap()
         var added = 0
         var existed = 0
+        var updated = 0
         records.forEach { bill ->
             if (bill.yuan <= 0.0) return@forEach
             val old = current[bill.id]
@@ -247,7 +248,7 @@ class BillStore(
                 added++
             } else {
                 existed++
-                current[bill.id] = old.copy(
+                val merged = old.copy(
                     // 本地优先：导入文件来自另一台设备，不能把本机补到的升数/分类覆盖成 null
                     liters = old.liters ?: bill.liters,
                     secs = old.secs ?: bill.secs,
@@ -255,11 +256,15 @@ class BillStore(
                     category = old.category ?: bill.category,
                     dead = old.dead
                 )
+                if (merged != old) {
+                    current[bill.id] = merged
+                    updated++
+                }
             }
         }
-        if (added > 0) write(current.values.toList())
+        if (added > 0 || updated > 0) write(current.values.toList())
         AppLog.i("Bill", "导入账本：新增 $added 条，已存在 $existed 条")
-        return BillImportCount(added, existed)
+        return BillImportCount(added, existed, updated)
     }
 
     // ---------------- 每日同步节流 ----------------
@@ -485,8 +490,19 @@ class BillStore(
 
     // ---------------- 内部 ----------------
 
-    private fun read(): List<BillRecord> =
-        if (!enabled) emptyList() else parseJson(sp.getString(key, null))
+    // 汇总和折线图复用同一份解析结果。写入新内容（包括后台服务写入）后自动失效。
+    private var cachedJson: String? = null
+    private var cachedBills: List<BillRecord> = emptyList()
+
+    private fun read(): List<BillRecord> {
+        if (!enabled) return emptyList()
+        val raw = sp.getString(key, null)
+        if (raw != cachedJson) {
+            cachedBills = parseJson(raw)
+            cachedJson = raw
+        }
+        return cachedBills
+    }
 
     private fun write(bills: Collection<BillRecord>) {
         if (!enabled) return

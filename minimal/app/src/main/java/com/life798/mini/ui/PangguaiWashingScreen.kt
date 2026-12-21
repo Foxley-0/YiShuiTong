@@ -1,6 +1,16 @@
 package com.life798.mini.ui
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.widget.Toast
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -9,6 +19,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -20,20 +31,26 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.life798.mini.core.AppLog
 import com.life798.mini.core.laundry.LaundryPhase
 import com.life798.mini.core.laundry.LaundrySession
+import com.life798.mini.core.laundry.MerchantContact
 import kotlinx.coroutines.delay
 import top.yukonga.miuix.kmp.basic.Button
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
@@ -45,8 +62,14 @@ import top.yukonga.miuix.kmp.basic.SmallTopAppBar
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.extended.Back
+import top.yukonga.miuix.kmp.icon.extended.ChevronForward
+import top.yukonga.miuix.kmp.icon.extended.Close
+import top.yukonga.miuix.kmp.icon.extended.Copy
+import top.yukonga.miuix.kmp.icon.extended.Ok
+import top.yukonga.miuix.kmp.icon.extended.Phone
 import top.yukonga.miuix.kmp.icon.extended.Refresh
 import top.yukonga.miuix.kmp.icon.extended.Timer
+import top.yukonga.miuix.kmp.overlay.OverlayBottomSheet
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -129,19 +152,23 @@ private fun WashingContent(
 ) {
     val cs = MiuixTheme.colorScheme
     val formatter = remember { SimpleDateFormat("HH:mm", Locale.CHINA) }
+    var showContacts by remember(session.sessionId) { mutableStateOf(false) }
 
-    // 本地走秒：不联网，只用来显示剩余
-    var now by remember(session.sessionId) { mutableStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(session.sessionId) {
-        while (true) {
-            now = System.currentTimeMillis()
-            delay(1_000)
-        }
-    }
+    MerchantSheet(showContacts, session.contacts, refreshing) { showContacts = false }
 
     val ended = session.phase == LaundryPhase.Ended
     val closed = session.phase == LaundryPhase.Closed
+    val pickedUp = session.pickedUpAtMillis != null
     val expected = session.expectedEndMillis
+    // 还没有倒计时或已经归零时，等订单更新，不再每秒重绘整个详情页。
+    var now by remember(session.sessionId, expected) { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(session.sessionId, expected, session.running) {
+        if (!session.running || expected == null) return@LaunchedEffect
+        while (now < expected) {
+            delay(minOf(1_000L, expected - now))
+            now = System.currentTimeMillis()
+        }
+    }
     val remain = expected?.let { (it - now).coerceAtLeast(0L) }
     val zero = !ended && !closed && expected != null && remain == 0L
 
@@ -176,7 +203,7 @@ private fun WashingContent(
                     modifier = Modifier.size(26.dp)
                 )
                 Spacer(Modifier.width(14.dp))
-                Column {
+                Column(Modifier.weight(1f)) {
                     Text(
                         text = session.deviceName.ifBlank { "洗衣设备" },
                         fontSize = 19.sp,
@@ -190,6 +217,15 @@ private fun WashingContent(
                             color = cs.onSurfaceVariantSummary
                         )
                     }
+                }
+                Row(
+                    modifier = Modifier.clickable { showContacts = true }
+                        .heightIn(min = 48.dp).padding(start = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(MiuixIcons.Phone, contentDescription = null, tint = cs.primary, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(5.dp))
+                    Text("联系商家", color = cs.primary, fontSize = 14.sp)
                 }
             }
         }
@@ -296,6 +332,8 @@ private fun WashingContent(
                     .padding(horizontal = 20.dp, vertical = 6.dp),
                 verticalArrangement = Arrangement.spacedBy(0.dp)
             ) {
+                OrderNumberRow(session.orderNo)
+                InfoRow("下单手机号", AppLog.maskPhone(session.orderPhone).ifBlank { "未记录" })
                 if (session.skuName.isNotBlank()) {
                     InfoRow("洗衣程序", session.skuName)
                 }
@@ -312,66 +350,72 @@ private fun WashingContent(
                 if (ended && session.finishedAtMillis != null) {
                     InfoRow("实际完成", formatter.format(Date(session.finishedAtMillis)))
                 }
-                InfoRow("订单号", session.orderNo)
             }
         }
 
+        Spacer(Modifier.height(12.dp))
+
+        // 订单有问题时的提醒：直接给入口，不用用户自己找右上角
+        OrderHelpCard(onContact = { showContacts = true })
+
         Spacer(Modifier.height(16.dp))
 
-        Button(
-            onClick = onRefresh,
-            enabled = !refreshing,
-            colors = ButtonDefaults.buttonColors(
-                color = cs.surfaceContainer,
-                contentColor = cs.onSurface
-            ),
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(56.dp)
-        ) {
-            Icon(
-                imageVector = MiuixIcons.Refresh,
-                contentDescription = null,
-                tint = if (refreshing) cs.onSurfaceVariantSummary else cs.onSurface,
-                modifier = Modifier.size(20.dp)
-            )
-            Spacer(Modifier.width(8.dp))
-            Text(
-                text = if (refreshing) "刷新中…" else "刷新状态",
-                fontSize = 16.sp
-            )
-        }
-
-        Spacer(Modifier.height(10.dp))
-
-        /*
-         * 终态才有的「清除记录」。
-         *
-         * 首页那张「洗衣已完成，请取衣」卡就是靠它消失的 —— 不在首页给删除按钮，
-         * 是因为卡片本身还要承担「点进去看详情」的职责，两个动作挤在一张卡上容易误删。
-         *
-         * 已关闭（Closed）也放进来：同样是终态，没有清不掉的道理。
-         */
-        if (ended || closed) {
+        if (!pickedUp) {
             Button(
-                onClick = onDismiss,
+                onClick = onRefresh,
+                enabled = !refreshing,
                 colors = ButtonDefaults.buttonColors(
                     color = cs.surfaceContainer,
-                    contentColor = cs.error
+                    contentColor = cs.onSurface
                 ),
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(56.dp)
             ) {
-                Text(text = "清除记录", fontSize = 16.sp)
+                Icon(
+                    imageVector = MiuixIcons.Refresh,
+                    contentDescription = null,
+                    tint = if (refreshing) cs.onSurfaceVariantSummary else cs.onSurface,
+                    modifier = Modifier.size(20.dp)
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = if (refreshing) "刷新中…" else "刷新状态",
+                    fontSize = 16.sp
+                )
+            }
+
+            Spacer(Modifier.height(10.dp))
+        }
+
+        /*
+         * 终态才有「已取衣 / 已处理」。
+         *
+         * 只清首页提醒，不删除记录：之后仍可在「洗衣记录」里查订单号、联系商家。
+         * 从历史记录进来时（已取衣）不再显示这个按钮。
+         */
+        if ((ended || closed) && !pickedUp) {
+            Button(
+                onClick = onDismiss,
+                colors = ButtonDefaults.buttonColors(
+                    color = cs.surfaceContainer,
+                    contentColor = cs.primary
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(56.dp)
+            ) {
+                Text(text = if (ended) "已取衣" else "已处理", fontSize = 16.sp)
             }
             Spacer(Modifier.height(10.dp))
         }
 
         Text(
             text = when {
-                ended -> "洗衣已完成，离开本页不会影响订单记录。"
-                closed -> "订单已关闭，如有疑问请联系商家。"
+                ended && pickedUp ->
+                    "订单已完成，记录保存在「洗衣记录」中，有问题可联系商家。"
+                ended -> "洗衣已完成，点「已取衣」后仍可在「洗衣记录」里查看订单号和商家电话。"
+                closed -> "订单已关闭，记录保存在「洗衣记录」中，如有疑问请联系商家。"
                 else -> "状态每 20 秒自动核对一次，也可手动刷新。"
             },
             fontSize = 12.sp,
@@ -382,6 +426,168 @@ private fun WashingContent(
                 .padding(horizontal = 8.dp)
         )
         Spacer(Modifier.height(24.dp))
+    }
+}
+
+@Composable
+private fun OrderHelpCard(onContact: () -> Unit) {
+    val cs = MiuixTheme.colorScheme
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClickLabel = "联系商家", onClick = onContact),
+        colors = CardDefaults.defaultColors(color = cs.surfaceContainer)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = MiuixIcons.Phone,
+                contentDescription = null,
+                tint = cs.primary,
+                modifier = Modifier.size(20.dp)
+            )
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    text = "订单有问题？",
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = cs.onSurface
+                )
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = "如设备故障、扣费异常或订单未正常结束，可联系商家处理。",
+                    fontSize = 12.sp,
+                    color = cs.onSurfaceVariantSummary
+                )
+            }
+            Spacer(Modifier.width(8.dp))
+            Text(
+                text = "联系商家",
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Medium,
+                color = cs.primary
+            )
+            Icon(
+                imageVector = MiuixIcons.ChevronForward,
+                contentDescription = null,
+                tint = cs.primary,
+                modifier = Modifier.size(14.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun OrderNumberRow(orderNo: String) {
+    val cs = MiuixTheme.colorScheme
+    val context = LocalContext.current
+    var copied by remember(orderNo) { mutableStateOf(false) }
+    LaunchedEffect(copied) {
+        if (copied) {
+            delay(1_400)
+            copied = false
+        }
+    }
+    // 只有右侧的复制按钮可点：整行不挂 clickable，订单号文字本身点按无响应。
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text("订单号", fontSize = 13.sp, color = cs.onSurfaceVariantSummary)
+        Text(
+            text = orderNo.ifBlank { "暂无" },
+            fontSize = 14.sp,
+            color = cs.onSurface,
+            modifier = Modifier.weight(1f).padding(start = 10.dp),
+            textAlign = TextAlign.End,
+        )
+        if (orderNo.isNotBlank()) {
+            Spacer(Modifier.width(6.dp))
+            Box(
+                modifier = Modifier
+                    .size(48.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .clickable(role = Role.Button, onClickLabel = "复制订单号") {
+                        val clipboard = context.getSystemService(ClipboardManager::class.java)
+                            ?: return@clickable
+                        clipboard.setPrimaryClip(ClipData.newPlainText("订单号", orderNo))
+                        copied = true
+                        if (Build.VERSION.SDK_INT < 33) {
+                            Toast.makeText(context, "订单号已复制", Toast.LENGTH_SHORT).show()
+                        }
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                Crossfade(copied, animationSpec = tween(140), label = "orderCopy") { done ->
+                    val background = if (done) cs.primary.copy(alpha = 0.12f)
+                    else cs.onSurface.copy(alpha = 0.055f)
+                    Icon(
+                        imageVector = if (done) MiuixIcons.Ok else MiuixIcons.Copy,
+                        contentDescription = if (done) "已复制" else "复制订单号",
+                        tint = if (done) cs.primary else cs.onSurfaceVariantSummary,
+                        modifier = Modifier.size(30.dp)
+                            .background(background, RoundedCornerShape(9.dp))
+                            .padding(6.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MerchantSheet(show: Boolean, contacts: List<MerchantContact>, refreshing: Boolean, onClose: () -> Unit) {
+    val cs = MiuixTheme.colorScheme
+    val context = LocalContext.current
+    OverlayBottomSheet(
+        show = show,
+        title = "联系商家",
+        backgroundColor = cs.surfaceContainer,
+        renderInRootScaffold = true,
+        endAction = {
+            IconButton(onClick = onClose) {
+                Icon(MiuixIcons.Close, contentDescription = "关闭", tint = cs.onSurface)
+            }
+        },
+        onDismissRequest = onClose,
+    ) {
+        Column(Modifier.fillMaxWidth().navigationBarsPadding().heightIn(max = 360.dp)
+            .verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 12.dp)) {
+            if (contacts.isEmpty() && refreshing) {
+                Text("正在获取商家电话…", color = cs.onSurfaceVariantSummary)
+                return@Column
+            }
+            val numbers = contacts.ifEmpty {
+                listOf(MerchantContact("4006689966", "胖乖平台客服", "暂无商家电话，可联系平台客服"))
+            }
+            numbers.forEach { contact ->
+                Row(
+                    modifier = Modifier.fillMaxWidth().clickable(onClickLabel = "打开拨号盘") {
+                        val intent = Intent(Intent.ACTION_DIAL, Uri.fromParts("tel", contact.phone, null))
+                        runCatching { context.startActivity(intent) }.onSuccess { onClose() }.onFailure {
+                            Toast.makeText(context, "无法打开拨号盘，请手动拨号", Toast.LENGTH_SHORT).show()
+                        }
+                    }.heightIn(min = 56.dp).padding(vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(contact.label.ifBlank { "商家电话" }, fontSize = 13.sp, color = cs.onSurfaceVariantSummary)
+                        Text(contact.phone, fontSize = 19.sp, fontWeight = FontWeight.Medium, color = cs.onSurface)
+                        if (contact.description.isNotBlank()) {
+                            Text(contact.description, fontSize = 13.sp, color = cs.onSurfaceVariantSummary)
+                        }
+                    }
+                    Icon(MiuixIcons.Phone, contentDescription = "拨号", tint = cs.primary, modifier = Modifier.size(22.dp))
+                }
+            }
+        }
     }
 }
 

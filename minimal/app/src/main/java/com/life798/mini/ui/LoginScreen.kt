@@ -148,16 +148,14 @@ fun LoginScreen(
             fontWeight = FontWeight.Bold,
             color = MiuixTheme.colorScheme.onSurface
         )
-        Spacer(Modifier.height(8.dp))
-        Text(
-            text = if (platform == Platform.HUI798) {
-                "扫码启动用水设备"
-            } else {
-                "本期仅接入登录，设备功能后续开放"
-            },
-            fontSize = 15.sp,
-            color = MiuixTheme.colorScheme.onSurfaceSecondary
-        )
+        if (platform == Platform.HUI798) {
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = "扫码启动用水设备",
+                fontSize = 15.sp,
+                color = MiuixTheme.colorScheme.onSurfaceSecondary
+            )
+        }
         Spacer(Modifier.height(28.dp))
 
         // 首登时两个平台可选；添加账号时平台已锁定，不显示切换

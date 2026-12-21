@@ -32,8 +32,13 @@ class PangguaiWaterApi(context: Context) {
     private fun form(vararg pairs: Pair<String, String>) = api.form(*pairs)
 
     /** 只取 `data` 对象。 */
-    private suspend fun data(token: String, path: String, body: FormBody): ApiResult<JSONObject> =
-        when (val r = api.callBusiness(path, body, token)) {
+    private suspend fun data(
+        token: String,
+        path: String,
+        body: FormBody,
+        headers: Map<String, String> = emptyMap(),
+    ): ApiResult<JSONObject> =
+        when (val r = api.callBusiness(path, body, token, headers)) {
             is ApiResult.Ok -> ApiResult.Ok(r.data.optJSONObject("data") ?: JSONObject())
             is ApiResult.Err -> r
         }
@@ -70,6 +75,7 @@ class PangguaiWaterApi(context: Context) {
                     imei = r.data.optString("imei"),
                     supportAppUserFinish = r.data.optBoolean("supportAppUserFinish", true),
                     payment = r.data.optString("payment"),
+                    orgId = r.data.optString("orgId"),
                 )
             )
             is ApiResult.Err -> r
@@ -95,6 +101,50 @@ class PangguaiWaterApi(context: Context) {
             is ApiResult.Err -> r
         }
 
+    /**
+     * 后付渠道列表（启动前必调）。只读；`data` 是数组，走完整信封即可。
+     * body 与抓包一致：`imei,useTicket=0,shopId,goodsCategory,token`。
+     */
+    suspend fun afterPay(
+        token: String,
+        imei: String,
+        shopId: String,
+        categoryCode: String,
+    ): ApiResult<Unit> =
+        when (val r = envelope(
+            token, "/payChannelRoute/afterPay",
+            form(
+                "imei" to imei,
+                "useTicket" to "0",
+                "shopId" to shopId,
+                "goodsCategory" to categoryCode,
+                "token" to token,
+            )
+        )) {
+            is ApiResult.Ok -> ApiResult.Ok(Unit)
+            is ApiResult.Err -> r
+        }
+
+    /** 位置风控预检（官方在 unlock 前调用，抓包返回 false 时照常启动）。 */
+    suspend fun isCheckLocation(
+        token: String,
+        categoryCode: String,
+        imei: String,
+        orgId: String,
+    ): ApiResult<Unit> =
+        when (val r = envelope(
+            token, "/orderRisk/isCheckLocation",
+            form(
+                "categoryCode" to categoryCode,
+                "imei" to imei,
+                "orgId" to orgId,
+                "token" to token,
+            )
+        )) {
+            is ApiResult.Ok -> ApiResult.Ok(Unit)
+            is ApiResult.Err -> r
+        }
+
     /** 选定后付渠道 method=15（支付宝免密代扣），不做任何支付 SDK / 签约。 */
     suspend fun selectAfterPay(token: String): ApiResult<Unit> =
         when (val r = envelope(
@@ -105,12 +155,27 @@ class PangguaiWaterApi(context: Context) {
             is ApiResult.Err -> r
         }
 
-    /** 启动：`04` 饮水机走 water/unlock，`08` 淋浴走 shower/unlock。 */
-    suspend fun unlock(token: String, skuId: String, categoryCode: String): ApiResult<PgWaterUnlock> {
+    /**
+     * 启动：`04` 饮水机走 water/unlock，`08` 淋浴走 shower/unlock。
+     * 额外带 `imei / categoryCode / lat / lng`，[PangguaiApi] 会据此补 orderRiskSign。
+     */
+    suspend fun unlock(
+        token: String,
+        skuId: String,
+        categoryCode: String,
+        imei: String,
+    ): ApiResult<PgWaterUnlock> {
         val path = if (categoryCode == "04") "/goods/water/unlock" else "/goods/shower/unlock"
+        val headers = mapOf(
+            "imei" to imei,
+            "categoryCode" to categoryCode,
+            "lat" to DEFAULT_LAT,
+            "lng" to DEFAULT_LNG,
+        )
         return when (val r = data(
             token, path,
-            form("skuId" to skuId, "promotions" to promotions, "token" to token)
+            form("skuId" to skuId, "promotions" to promotions, "token" to token),
+            headers,
         )) {
             is ApiResult.Ok -> {
                 val no = r.data.optString("orderNo")
@@ -121,9 +186,10 @@ class PangguaiWaterApi(context: Context) {
         }
     }
 
-    suspend fun message(token: String, msgId: String): ApiResult<Unit> =
-        when (val r = envelope(token, "/machine/msg/sync", form("msgId" to msgId, "token" to token))) {
-            is ApiResult.Ok -> ApiResult.Ok(Unit)
+    /** 设备指令确认：先 null，后 `data.state == "OK"` 才算设备已响应。 */
+    suspend fun message(token: String, msgId: String): ApiResult<String> =
+        when (val r = data(token, "/machine/msg/sync", form("msgId" to msgId, "token" to token))) {
+            is ApiResult.Ok -> ApiResult.Ok(r.data.optString("state"))
             is ApiResult.Err -> r
         }
 
@@ -168,6 +234,12 @@ class PangguaiWaterApi(context: Context) {
             is ApiResult.Ok -> ApiResult.Ok(Unit)
             is ApiResult.Err -> r
         }
+
+    private companion object {
+        /** 官方抓包里 unlock 固定的定位值（无定位权限时的默认值），原样照抄。 */
+        const val DEFAULT_LAT = "39.903179"
+        const val DEFAULT_LNG = "116.397755"
+    }
 }
 
 data class PgWaterScan(
@@ -184,6 +256,8 @@ data class PgWaterDetail(
     val imei: String,
     val supportAppUserFinish: Boolean,
     val payment: String,
+    /** `/orderRisk/isCheckLocation` 需要；与 scan 返回的数字 shopId 同值。 */
+    val orgId: String = "",
 )
 
 data class PgWaterSku(val skuId: String, val name: String)

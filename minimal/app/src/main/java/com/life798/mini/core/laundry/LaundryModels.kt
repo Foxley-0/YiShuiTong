@@ -14,6 +14,8 @@ package com.life798.mini.core.laundry
  */
 enum class LaundryPhase { Starting, Running, Ended, Closed }
 
+data class MerchantContact(val phone: String, val label: String, val description: String = "")
+
 /** `/order/detail` 里本功能需要的字段。时间一律按 Asia/Shanghai 解析成毫秒。 */
 data class LaundryReading(
     val orderNo: String,
@@ -32,6 +34,7 @@ data class LaundryReading(
     val shopName: String,
     val payTypeName: String,
     val feature: String,
+    val contacts: List<MerchantContact>,
 )
 
 /**
@@ -41,6 +44,8 @@ data class LaundryReading(
 data class LaundrySession(
     val sessionId: String = java.util.UUID.randomUUID().toString(),
     val orderNo: String,
+    /** 下单时登录的胖乖账号手机号；老记录缺失时尝试用当前账号回填。 */
+    val orderPhone: String = "",
     val deviceId: String,
     /**
      * 设备二维码里的 NQT。
@@ -61,9 +66,18 @@ data class LaundrySession(
     val expectedEndMillis: Long? = null,
     val finishedAtMillis: Long? = null,
     val createdAtMillis: Long? = null,
+    /** 用户点过「已取衣 / 已处理」的时间；非空表示横幅提醒已清，但记录仍保留在「洗衣记录」里。 */
+    val pickedUpAtMillis: Long? = null,
+    /** 结束通知已发出的时间；null 表示洗衣刚结束、还没发「衣服可以取了」。 */
+    val endNotifiedAtMillis: Long? = null,
+    // 进状态页会刷新订单详情，商家电话只随本单保存在内存中。
+    val contacts: List<MerchantContact> = emptyList(),
 ) {
     /** 仍需在卡片上显示、且需要继续轮询的状态。已完成/已关闭保留展示但不轮询。 */
     val running: Boolean get() = phase == LaundryPhase.Starting || phase == LaundryPhase.Running
+
+    /** 用户已点过「已取衣 / 已处理」：不再出现在首页待取衣横幅，但保留在历史记录中。 */
+    val pickedUp: Boolean get() = pickedUpAtMillis != null
 
     val statusLabel: String
         get() = when (phase) {

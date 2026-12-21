@@ -170,6 +170,7 @@ fun BillTransferScreen(
                             messageIsError = false
                             message = buildString {
                                 append("导入完成：新增 ${result.added} 条，已存在 ${result.existed} 条")
+                                if (result.updated > 0) append("（补全 ${result.updated} 条）")
                                 if (skipped.isNotEmpty()) {
                                     append("；")
                                     append(skipped.joinToString("、") { it.book.platform.label })

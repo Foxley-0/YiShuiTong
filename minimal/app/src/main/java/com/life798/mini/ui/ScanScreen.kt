@@ -117,14 +117,30 @@ import kotlinx.coroutines.withContext
  * 2. 每帧必须 imageProxy.close()，漏一次管线就永久卡死
  * 3. 预览用 FIT_CENTER 而不是 FILL_CENTER，否则屏幕边缘「看得见却扫不到」
  */
+/**
+ * 扫码成功后要去哪一类页面。
+ *
+ * 由 [ScanScreen] 的 `onDecoded` 在解析这次二维码时直接给出，`onScanned` 只按它跳转，
+ * 不再回头读各 ViewModel 的残留状态猜路由（那是「扫 798 却进胖乖用水」的根因）。
+ */
+enum class ScanTarget {
+    /** 慧生活798：按是否有同设备会话进 START / USING。 */
+    HUI798,
+
+    /** 胖乖洗衣机（NQT）。 */
+    PANGGUAI_WASHER,
+
+    /** 胖乖饮水机 / 淋浴（SN）。 */
+    PANGGUAI_WATER,
+}
+
 @Composable
 fun ScanScreen(
     state: UiState,
     onEnter: () -> Unit,
-    onDecoded: (String) -> Boolean,
-    onScanned: () -> Unit,
-    /** 从设备列表点进来：同样解析编号，但**不记账**（不是真的扫过） */
-    onPickDevice: (String) -> Boolean = onDecoded,
+    /** 解析并准备本次扫码对应的状态；返回 null 表示不跳转、继续扫。 */
+    onDecoded: (String) -> ScanTarget?,
+    onScanned: (ScanTarget) -> Unit,
     /** 胖乖饮水 / 淋浴的运行态，「正在使用」要看它 */
     pgWater: PgWaterState? = null,
     /** 胖乖洗衣的运行态，允许同时多台 */
@@ -133,8 +149,10 @@ fun ScanScreen(
     onOpenDevice: (DeviceCardItem) -> Unit = {},
     /** 点待取件横幅：进洗衣状态页（多台时是最近完成的那台） */
     onOpenPickup: (LaundrySession) -> Unit = {},
-    /** 点「已取衣 / 全部标记已取衣」：只清本地完成记录，不碰服务端订单 */
+    /** 点「已取衣 / 全部标记已取衣」：只清首页提醒，记录保留在「洗衣记录」里 */
     onDismissPickup: () -> Unit = {},
+    /** 打开「洗衣记录」：取衣后仍可查订单号、联系商家 */
+    onOpenLaundryHistory: () -> Unit = {},
     /** 底栏占掉的高度。设备列表底部要避开它，否则最后一项会被胶囊压住 */
     bottomInset: Dp = 0.dp,
     /** 点重要提示条上的「去登录」：由调用方决定去添加账号页还是先切平台 */
@@ -154,15 +172,19 @@ fun ScanScreen(
     val huiPrefs = remember(state.activeOwnerKey) {
         DevicePrefs(context, state.phone, Platform.HUI798)
     }
-    val pgPrefs = remember(state.activeOwnerKey) {
-        DevicePrefs(context, state.account(Platform.PANGGUAI).phone, Platform.PANGGUAI)
+    val pgOwner = state.account(Platform.PANGGUAI).phone
+    val pgPrefs = remember(pgOwner) {
+        DevicePrefs(context, pgOwner, Platform.PANGGUAI)
     }
     // 胖乖设备的真实分类（04 饮水 / 08 淋浴）只有这张表里有：扫码时服务端返回、随设备一起存下。
     // 流水里没存类型，所以读列表时按编号回来查，不新增字段、不改格式。
     val pgWaterStore = remember { PangguaiWaterStore(context) }
-    val source = remember(huiPrefs, pgPrefs, pgWaterStore) {
+    var deviceTick by remember { mutableStateOf(0) }
+    val source = remember(huiPrefs, pgPrefs, scanning, deviceTick) {
+        // 当前列表共用一份分类快照，避免每张卡都重新解析整张设备表。
+        val devices by lazy { pgWaterStore.devices() }
         DeviceSource(huiPrefs, pgPrefs) { id, name ->
-            pgWaterStore.devices().firstOrNull {
+            devices.firstOrNull {
                 it.sn == id || it.deviceId == id || it.imei == id ||
                     (name.isNotBlank() && it.name == name)
             }?.categoryCode
@@ -173,13 +195,13 @@ fun ScanScreen(
     fun prefsOf(item: DeviceCardItem): DevicePrefs =
         if (item.platform == Platform.PANGGUAI) pgPrefs else huiPrefs
 
-    var deviceTick by remember { mutableStateOf(0) }
+    var showRecent by remember { mutableStateOf(false) }
     // 扫描时清空：浮层已经淡出，没必要再算一遍列表
-    val favorites = remember(source, scanning, deviceTick) {
+    val favorites = remember(source) {
         if (scanning) emptyList() else source.favorites()
     }
-    val recent = remember(source, scanning, deviceTick) {
-        if (scanning) emptyList() else source.recent()
+    val recent = remember(source, showRecent) {
+        if (showRecent) source.recent() else emptyList()
     }
 
     /**
@@ -188,7 +210,7 @@ fun ScanScreen(
      * 不再是「只认 798 一条会话」：哪台在用就出哪台，797 的淋浴和胖乖的洗衣机
      * 在同一张卡里的地位完全一样，只有图标和名字不同。
      */
-    val activeDevices = remember(state.session, pgWater, pgLaundry, favorites) {
+    val activeDevices = remember(source, state.session, pgWater, pgLaundry) {
         source.active(state.session, pgWater, pgLaundry)
     }
 
@@ -213,8 +235,6 @@ fun ScanScreen(
     /** 管理模式：只影响下面那几张设备卡，不接管整页、不隐藏底栏。 */
     var managing by remember { mutableStateOf(false) }
     var selected by remember { mutableStateOf(setOf<String>()) }
-    /** 最近 7 天抽屉 */
-    var showRecent by remember { mutableStateOf(false) }
 
     var permissionDenied by remember { mutableStateOf(false) }
     var permissionGranted by remember {
@@ -229,22 +249,23 @@ fun ScanScreen(
     val handling = remember { AtomicBoolean(false) }
     val camLock = remember { Mutex() }
 
-    val previewView = remember {
+    // 首屏只展示扫码入口。用户真正开启扫描时再创建相机预览，避免首页为隐藏的 View 做布局。
+    val previewView = if (scanning && permissionGranted) remember(context) {
         PreviewView(context).apply {
             // FILL_CENTER：铺满屏幕、无黑边。等比缩放只裁边不变形；
             // 裁掉的区域不影响识别 —— ImageAnalysis 分析的始终是完整帧
             scaleType = PreviewView.ScaleType.FILL_CENTER
             implementationMode = PreviewView.ImplementationMode.COMPATIBLE
         }
-    }
+    } else null
 
-    // 进页就预热。模型是 4 个 caffe 文件，加载要几百毫秒 —— 等用户点了按钮
-    // 再加载，第一帧就白等了。放 IO 线程，不占 analysisExecutor（那条要留给送帧）。
+    // 冷启动与联网校验并行预热；初次登录或从其他页面回来时在这里补上。
     //
     // 失败必须让用户看见：引擎没起来的话，现象和「扫不出来」一模一样，
     // 光看界面分不清是模型没加载还是识别不到。
     LaunchedEffect(Unit) {
-        val ok = withContext(Dispatchers.IO) { WxQrEngine.init(context) }
+        AppLog.i("Scan", "扫码首页就绪，模型已预热=${WxQrEngine.isReady()}")
+        val ok = WxQrEngine.isReady() || withContext(Dispatchers.IO) { WxQrEngine.init(context) }
         if (!ok) {
             Toast.makeText(
                 context,
@@ -321,8 +342,8 @@ fun ScanScreen(
      * ② bindToLifecycle 与 markBound 之间虽然没有挂起点，但 release 是同步方法，
      *    理论上能插进来；查一次，绑错了当场拆掉
      */
-    LaunchedEffect(scanning, permissionGranted) {
-        if (!scanning || !permissionGranted) return@LaunchedEffect
+    LaunchedEffect(previewView) {
+        if (previewView == null) return@LaunchedEffect
 
         val provider = awaitCameraProvider(context)
 
@@ -393,11 +414,12 @@ fun ScanScreen(
                             handling.set(false)
                             return@post
                         }
-                        if (currentOnDecoded(text)) {
+                        val target = currentOnDecoded(text)
+                        if (target != null) {
                             // 识别成功就立刻断开相机：onScanned 只是往栈上 push
                             // 一个路由，扫码页还留在 Pager 里没销毁，相机不会自己关
                             CameraController.release("识别成功")
-                            currentOnScanned()
+                            currentOnScanned(target)
                         } else {
                             handling.set(false)
                         }
@@ -453,13 +475,13 @@ fun ScanScreen(
     )
 
     Box(modifier = Modifier.fillMaxSize()) {
-        AndroidView(
-            factory = { previewView },
-            // 原生 View 不参与 Compose 裁剪，不加这个会在 pager 滑动时溢出到相邻页
-            modifier = Modifier
-                .fillMaxSize()
-                .clipToBounds()
-        )
+        if (previewView != null) {
+            AndroidView(
+                factory = { previewView },
+                // 原生 View 不参与 Compose 裁剪，不加这个会在 pager 滑动时溢出到相邻页
+                modifier = Modifier.fillMaxSize().clipToBounds()
+            )
+        }
 
         // 浮层：页头 → 扫描卡 → 常用设备。
         // 三块内容从同一个 Column 往下排，设备列表吃掉剩余高度并自己滚动 ——
@@ -562,6 +584,7 @@ fun ScanScreen(
                         Toast.makeText(context, "已移出 $count 台设备", Toast.LENGTH_SHORT).show()
                     },
                     onOpenRecent = { showRecent = true },
+                    onOpenLaundryHistory = onOpenLaundryHistory,
                     bottomInset = bottomInset,
                     modifier = Modifier.weight(1f)
                 )

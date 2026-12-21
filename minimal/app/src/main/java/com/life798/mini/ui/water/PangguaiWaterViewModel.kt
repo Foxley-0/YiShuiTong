@@ -8,6 +8,7 @@ import com.life798.mini.core.AppLog
 import com.life798.mini.core.DevicePrefs
 import com.life798.mini.core.Platform
 import com.life798.mini.core.PlatformSessionStore
+import com.life798.mini.core.isAuthError
 import com.life798.mini.core.water.PangguaiWaterStore
 import com.life798.mini.core.water.PgWaterDevice
 import com.life798.mini.core.water.PgWaterPhase
@@ -26,8 +27,6 @@ import kotlinx.coroutines.launch
 data class PgWaterState(
     val device: PgWaterDevice? = null,
     val phase: PgWaterPhase = PgWaterPhase.IDLE,
-    /** 已扫码、等待用户点启动；MainActivity 用它决定 push 哪个路由。 */
-    val pending: Boolean = false,
     val orderNo: String = "",
     val startedAt: Long? = null,
     val message: String? = null,
@@ -74,6 +73,12 @@ class PangguaiWaterViewModel(app: Application) : AndroidViewModel(app) {
 
     private var pollJob: Job? = null
 
+    /** 扫码预检协程；新扫码 / 清状态时取消，防止旧结果回写覆盖新状态。 */
+    private var scanJob: Job? = null
+
+    /** 预检代次：每次扫码 / 清状态 +1，迟到的结果发现代次变了就丢弃。 */
+    private var scanSeq = 0
+
     init {
         viewModelScope.launch { restore() }
     }
@@ -81,15 +86,46 @@ class PangguaiWaterViewModel(app: Application) : AndroidViewModel(app) {
     private suspend fun token(): String =
         sessions.flow(Platform.PANGGUAI).first().token
 
-    /** 冷启动恢复未结束的会话。 */
+    /**
+     * 冷启动恢复未结束的会话。
+     *
+     * 不能无条件复活：先看过没过期（10 小时），再拿 sync 核对一次；
+     * 只有设备还在出同一单（status=1 / workStatus=2 / identify 匹配）才恢复，
+     * 服务端明确说已结束就清掉本地记录。网络失败时既不恢复也不清，下次再试。
+     */
     private suspend fun restore() {
-        val list = store.sessions()
-        val s = list.lastOrNull() ?: return
+        val s = store.sessions().lastOrNull() ?: return
         val d = store.devices().firstOrNull { it.goodsId == s.goodsId } ?: return
+        if (System.currentTimeMillis() - s.startedAt > STALE_SESSION_MS) {
+            store.saveSessions(emptyList())
+            AppLog.i("PangguaiWater", "丢弃超过 10 小时的旧会话 orderNo=${s.orderNo}")
+            return
+        }
+        val token = token()
+        if (token.isBlank()) return
+        when (val r = api.sync(token, s.skuId)) {
+            is ApiResult.Ok -> {
+                val reading = r.data
+                val alive = reading.status == 1 && reading.workStatus == 2 &&
+                    reading.orderNo == s.orderNo
+                if (!alive) {
+                    store.saveSessions(emptyList())
+                    AppLog.i(
+                        "PangguaiWater",
+                        "旧会话已结束，清理 orderNo=${s.orderNo} status=${reading.status} " +
+                            "workStatus=${reading.workStatus}"
+                    )
+                    return
+                }
+            }
+            is ApiResult.Err -> {
+                AppLog.w("PangguaiWater", "恢复核对失败，保留记录: ${r.message}")
+                return
+            }
+        }
         _state.value = PgWaterState(
             device = d,
             phase = PgWaterPhase.RUNNING,
-            pending = true,
             orderNo = s.orderNo,
             startedAt = s.startedAt,
         )
@@ -98,14 +134,15 @@ class PangguaiWaterViewModel(app: Application) : AndroidViewModel(app) {
 
     /** 扫到 `SN` 后只读预检：识别设备 → 详情 → SKU。不发任何写请求。 */
     fun onScan(sn: String) {
+        scanJob?.cancel()
         pollJob?.cancel()
+        val seq = ++scanSeq
         _state.value = PgWaterState(
             phase = PgWaterPhase.LOADING,
-            pending = true,
             busy = true,
             message = "正在识别设备…",
         )
-        viewModelScope.launch {
+        scanJob = viewModelScope.launch {
             val token = token()
             if (token.isBlank()) return@launch fail("胖乖登录态已失效，请到设置页重新登录")
             val scan = when (val r = api.scan(token, sn)) {
@@ -136,6 +173,7 @@ class PangguaiWaterViewModel(app: Application) : AndroidViewModel(app) {
                 skuId = sku.skuId,
                 skuName = sku.name,
                 supportAppUserFinish = detail.supportAppUserFinish,
+                orgId = detail.orgId,
             )
             store.saveDevice(device)
             // 扫码即记一笔，写进胖乖自己的 `pangguai-visits_<手机号>`。
@@ -148,17 +186,21 @@ class PangguaiWaterViewModel(app: Application) : AndroidViewModel(app) {
                     "deviceId=${device.deviceId} category=${device.categoryCode} " +
                     "supportAppUserFinish=${device.supportAppUserFinish}"
             )
+            // 预检期间用户可能已经离开或扫了别的码：代次变了就丢弃结果
+            if (seq != scanSeq) {
+                AppLog.i("PangguaiWater", "预检结果已过期，丢弃 goodsId=${device.goodsId}")
+                return@launch
+            }
             _state.value = _state.value.copy(
                 device = device,
                 phase = PgWaterPhase.READY,
-                pending = true,
                 busy = false,
                 message = null,
             )
         }
     }
 
-    /** 点「启 动」：选后付渠道 → unlock → 落盘 → 开始轮询。 */
+    /** 点「启 动」：后付渠道 → 位置风控 → unlock → 等设备确认 → 落盘 → 开始轮询。 */
     fun start() {
         val cur = _state.value
         val device = cur.device ?: return
@@ -172,16 +214,29 @@ class PangguaiWaterViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             val token = token()
             if (token.isBlank()) return@launch fail("胖乖登录态已失效，请到设置页重新登录")
-            // 抓包里启动前必调；失败不阻断演示，只记日志。
+            // 抓包实测启动前必调的三步；前两步只读，失败只记日志不阻断
+            when (val r = api.afterPay(
+                token, device.imei, device.routeShopId.ifBlank { device.orgId }, device.categoryCode
+            )) {
+                is ApiResult.Err -> AppLog.w("PangguaiWater", "后付渠道查询失败: ${r.message}")
+                is ApiResult.Ok -> Unit
+            }
             when (val r = api.selectAfterPay(token)) {
                 is ApiResult.Err -> AppLog.w("PangguaiWater", "选定后付渠道失败: ${r.message}")
                 is ApiResult.Ok -> Unit
             }
-            val unlock = when (val r = api.unlock(token, device.skuId, device.categoryCode)) {
+            when (val r = api.isCheckLocation(token, device.categoryCode, device.imei, device.orgId)) {
+                is ApiResult.Err -> AppLog.w("PangguaiWater", "位置校验失败: ${r.message}")
+                is ApiResult.Ok -> Unit
+            }
+            val unlock = when (val r = api.unlock(token, device.skuId, device.categoryCode, device.imei)) {
                 is ApiResult.Ok -> r.data
                 is ApiResult.Err -> return@launch fail(r.message)
             }
-            if (unlock.msgId.isNotBlank()) api.message(token, unlock.msgId)
+            // unlock 返回成功不等于设备已启动：必须等 machine/msg/sync 报 state=OK
+            if (unlock.msgId.isNotBlank() && !waitDeviceReady(token, unlock.msgId)) {
+                return@launch fail("设备未响应，请稍后重试")
+            }
             val session = PgWaterSession(
                 goodsId = device.goodsId,
                 skuId = device.skuId,
@@ -192,6 +247,13 @@ class PangguaiWaterViewModel(app: Application) : AndroidViewModel(app) {
                 msgId = unlock.msgId,
             )
             store.saveSessions(store.sessions().filterNot { it.goodsId == device.goodsId } + session)
+            // 启动期间用户可能已返回并扫了别的设备：会话照常落盘，但不覆盖当前状态
+            if (_state.value.phase != PgWaterPhase.STARTING ||
+                _state.value.device?.goodsId != device.goodsId
+            ) {
+                AppLog.w("PangguaiWater", "启动完成但状态已切换，仅落盘会话 orderNo=${unlock.orderNo}")
+                return@launch
+            }
             AppLog.i("PangguaiWater", "启动成功 orderNo=${unlock.orderNo} msgId=${unlock.msgId}")
             _state.value = _state.value.copy(
                 phase = PgWaterPhase.RUNNING,
@@ -202,6 +264,24 @@ class PangguaiWaterViewModel(app: Application) : AndroidViewModel(app) {
             )
             startPolling()
         }
+    }
+
+    /** 轮询 `machine/msg/sync` 直到 `state == "OK"`；最多 12 次（约 13 秒）。 */
+    private suspend fun waitDeviceReady(token: String, msgId: String): Boolean {
+        repeat(MSG_SYNC_ATTEMPTS) { i ->
+            if (i > 0) delay(MSG_SYNC_INTERVAL_MS)
+            when (val r = api.message(token, msgId)) {
+                is ApiResult.Ok -> {
+                    AppLog.i("PangguaiWater", "msg/sync 第 ${i + 1} 次 state=${r.data}")
+                    if (r.data == "OK") return true
+                }
+                is ApiResult.Err -> {
+                    AppLog.w("PangguaiWater", "msg/sync 失败: ${r.message}")
+                    if (isAuthError(Platform.PANGGUAI, r.code)) return false
+                }
+            }
+        }
+        return false
     }
 
     /** 点「关闭设备」：不看 supportAppUserFinish，一律发结束指令，实测后端是否放行。 */
@@ -216,20 +296,30 @@ class PangguaiWaterViewModel(app: Application) : AndroidViewModel(app) {
             when (val r = api.end(token, device.goodsId, device.categoryCode)) {
                 is ApiResult.Ok -> {
                     AppLog.i("PangguaiWater", "结束指令返回 data=${r.data}（不等于设备已结束）")
-                    _state.value = _state.value.copy(
-                        phase = PgWaterPhase.STOPPING,
-                        message = "已发送结束指令，等待设备确认…",
-                    )
+                    // 抓包里 endWater 要 1 秒多，轮询可能先拿到 status=5 并已 finalize；
+                    // 只有状态还在 RUNNING 时才切 STOPPING，否则会把已结束的状态又改回“关闭中”
+                    val now = _state.value
+                    if (now.phase == PgWaterPhase.RUNNING) {
+                        _state.value = now.copy(
+                            phase = PgWaterPhase.STOPPING,
+                            message = "已发送结束指令，等待设备确认…",
+                        )
+                    } else {
+                        AppLog.i("PangguaiWater", "结束指令返回时状态已是 ${now.phase}，不再切 STOPPING")
+                    }
                     // 不在这里判完成，等轮询拿到 status=5 / workStatus=1
                 }
                 is ApiResult.Err -> {
                     AppLog.w("PangguaiWater", "结束指令被拒: ${r.message}")
-                    _state.value = _state.value.copy(
-                        stopping = false,
-                        phase = PgWaterPhase.RUNNING,
-                        message = r.message,
-                        messageIsError = true,
-                    )
+                    val now = _state.value
+                    if (now.phase != PgWaterPhase.ENDED) {
+                        _state.value = now.copy(
+                            stopping = false,
+                            phase = PgWaterPhase.RUNNING,
+                            message = r.message,
+                            messageIsError = true,
+                        )
+                    }
                 }
             }
         }
@@ -241,6 +331,7 @@ class PangguaiWaterViewModel(app: Application) : AndroidViewModel(app) {
         pollJob = viewModelScope.launch {
             val token = token()
             var failures = 0
+            var stopPolls = 0
             while (isActive && _state.value.running) {
                 delay(POLL_INTERVAL_MS)
                 val cur = _state.value
@@ -255,8 +346,39 @@ class PangguaiWaterViewModel(app: Application) : AndroidViewModel(app) {
                             finalize(token, cur.orderNo, reading.amount)
                             break
                         }
+                        // 关闭指令发出后最多等 30 秒；设备一直不确认就放弃，避免卡在 STOPPING
+                        if (cur.phase == PgWaterPhase.STOPPING) {
+                            stopPolls++
+                            if (stopPolls >= MAX_STOP_POLLS) {
+                                store.saveSessions(emptyList())
+                                _state.value = cur.copy(
+                                    phase = PgWaterPhase.ENDED,
+                                    stopping = false,
+                                    busy = false,
+                                    message = "已发送关闭指令，但设备未确认，请到设备旁确认",
+                                    messageIsError = false,
+                                )
+                                AppLog.w("PangguaiWater", "关闭超时未确认 orderNo=${cur.orderNo}")
+                                break
+                            }
+                        } else {
+                            stopPolls = 0
+                        }
                     }
                     is ApiResult.Err -> {
+                        // 登录失效（登出 / 过期）：会话已无法核对，清掉并结束，避免卡片滞留
+                        if (isAuthError(Platform.PANGGUAI, r.code)) {
+                            store.saveSessions(emptyList())
+                            _state.value = cur.copy(
+                                phase = PgWaterPhase.ENDED,
+                                stopping = false,
+                                busy = false,
+                                message = "登录态已失效，请重新登录",
+                                messageIsError = true,
+                            )
+                            AppLog.w("PangguaiWater", "轮询命中登录失效，结束会话")
+                            break
+                        }
                         failures++
                         if (failures >= MAX_POLL_FAILURES) {
                             _state.value = _state.value.copy(
@@ -294,10 +416,12 @@ class PangguaiWaterViewModel(app: Application) : AndroidViewModel(app) {
         AppLog.i("PangguaiWater", "已结束 orderNo=$orderNo 零用量=$zero")
     }
 
-    /** 离开启动页时清预检；运行中不清，保留会话。 */
+    /** 离开启动页 / 已结束时清掉本地状态；运行中不清，保留会话。 */
     fun dismiss() {
         val cur = _state.value
-        if (cur.running || cur.phase == PgWaterPhase.ENDED) return
+        if (cur.running) return
+        scanSeq++
+        scanJob?.cancel()
         pollJob?.cancel()
         _state.value = PgWaterState()
     }
@@ -315,11 +439,22 @@ class PangguaiWaterViewModel(app: Application) : AndroidViewModel(app) {
 
     override fun onCleared() {
         super.onCleared()
+        scanJob?.cancel()
         pollJob?.cancel()
     }
 
     private companion object {
         const val POLL_INTERVAL_MS = 1500L
         const val MAX_POLL_FAILURES = 5
+
+        /** msg/sync 最多轮询 12 次、间隔 1.2 秒（官方约 1.1~1.4 秒一次）。 */
+        const val MSG_SYNC_ATTEMPTS = 12
+        const val MSG_SYNC_INTERVAL_MS = 1200L
+
+        /** 关闭指令发出后最多等 20 次轮询（30 秒）。 */
+        const val MAX_STOP_POLLS = 20
+
+        /** 超过 10 小时的会话直接作废，避免卡片永久滞留。 */
+        const val STALE_SESSION_MS = 10L * 60 * 60 * 1000
     }
 }

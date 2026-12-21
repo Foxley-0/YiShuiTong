@@ -25,6 +25,8 @@ data class PgWaterDevice(
     val skuId: String,
     val skuName: String,
     val supportAppUserFinish: Boolean,
+    /** details 的 orgId；`orderRisk/isCheckLocation` 要用。 */
+    val orgId: String = "",
 )
 
 /** 一次用水会话。落盘用，进程被杀后能恢复。 */

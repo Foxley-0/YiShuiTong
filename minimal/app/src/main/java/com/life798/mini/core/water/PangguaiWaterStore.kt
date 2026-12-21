@@ -38,6 +38,7 @@ class PangguaiWaterStore(context: Context) {
                 skuId = o.optString("skuId"),
                 skuName = o.optString("skuName"),
                 supportAppUserFinish = o.optBoolean("supportAppUserFinish", true),
+                orgId = o.optString("orgId"),
             )
         }
     }.getOrDefault(emptyList())
@@ -55,6 +56,7 @@ class PangguaiWaterStore(context: Context) {
                     .put("routeShopId", d.routeShopId)
                     .put("skuId", d.skuId).put("skuName", d.skuName)
                     .put("supportAppUserFinish", d.supportAppUserFinish)
+                    .put("orgId", d.orgId)
             )
         }
         sp.edit().putString(keyDevices, arr.toString()).commit()

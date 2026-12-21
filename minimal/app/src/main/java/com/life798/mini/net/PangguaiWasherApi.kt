@@ -3,6 +3,7 @@ package com.life798.mini.net
 import com.life798.mini.core.ApiResult
 import com.life798.mini.core.AppLog
 import com.life798.mini.core.laundry.LaundryReading
+import com.life798.mini.core.laundry.MerchantContact
 import kotlinx.coroutines.delay
 import okhttp3.FormBody
 import org.json.JSONArray
@@ -527,7 +528,24 @@ class PangguaiWasherApi(private val api: PangguaiApi) {
             shopName = d.optString("shopName"),
             payTypeName = d.optString("payTypeName"),
             feature = info.optString("feature"),
+            contacts = parseContacts(d),
         )
+    }
+
+    private fun parseContacts(order: JSONObject): List<MerchantContact> {
+        fun JSONObject.text(key: String) = optString(key).trim().takeUnless { it.equals("null", true) }.orEmpty()
+        fun number(raw: String) = raw.filterNot { it.isWhitespace() || it in "-()（）" }
+            .takeIf { it.matches(Regex("[+]?[0-9]{5,20}")) }
+
+        val entries = order.optJSONArray("consumerServiceVOs")
+        val contacts = (0 until (entries?.length() ?: 0)).mapNotNull { i ->
+            val entry = entries?.optJSONObject(i) ?: return@mapNotNull null
+            val phone = number(entry.text("phone")) ?: return@mapNotNull null
+            MerchantContact(phone, entry.text("phoneDesc").ifBlank { entry.text("name") }, entry.text("desc"))
+        }.distinctBy { it.phone }
+        if (contacts.isNotEmpty()) return contacts
+        val operator = number(order.text("operatorPhone")) ?: return emptyList()
+        return listOf(MerchantContact(operator, "商家电话"))
     }
 
     private fun lifeTimestamp(value: String): Long? = runCatching {

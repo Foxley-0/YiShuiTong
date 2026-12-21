@@ -70,6 +70,7 @@ import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.extended.Add
 import top.yukonga.miuix.kmp.icon.extended.ChevronForward
+import top.yukonga.miuix.kmp.icon.extended.Ok
 import top.yukonga.miuix.kmp.icon.extended.Scan
 import top.yukonga.miuix.kmp.icon.extended.Settings
 import top.yukonga.miuix.kmp.theme.MiuixTheme
@@ -347,6 +348,7 @@ internal fun DeviceSection(
     onRename: (DeviceCardItem) -> Unit,
     onRemove: () -> Unit,
     onOpenRecent: () -> Unit,
+    onOpenLaundryHistory: () -> Unit = {},
     bottomInset: Dp,
     modifier: Modifier = Modifier,
 ) {
@@ -406,6 +408,29 @@ internal fun DeviceSection(
                     minHeight = 36.dp
                 )
             } else {
+                // 洗衣记录：取衣后订单号和商家电话还在这里，入口常显
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable(onClick = onOpenLaundryHistory)
+                        .padding(horizontal = 6.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(1.dp)
+                ) {
+                    Text(
+                        text = "洗衣记录",
+                        color = cs.primary,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                    Icon(
+                        imageVector = MiuixIcons.ChevronForward,
+                        contentDescription = null,
+                        modifier = Modifier.size(13.dp),
+                        tint = cs.primary
+                    )
+                }
+                Spacer(Modifier.width(2.dp))
                 // 入口常显，不跟「有没有常用设备」绑在一起 ——
                 // 一台都没保存的时候恰恰最需要它：扫过的设备只在流水里找得到
                 Row(
@@ -502,33 +527,28 @@ internal fun DeviceSection(
 }
 
 
-/** 选择圈：22dp 圆环，选中时填充主色并画对勾。 */
+/** 选择圈：22dp 圆环，选中时填充主色并显示 miuix 对号。 */
 @Composable
 private fun SelectCircle(checked: Boolean, color: Color) {
-    Canvas(modifier = Modifier.size(22.dp)) {
-        val r = size.minDimension / 2f
-        val stroke = 1.8.dp.toPx()
+    Box(
+        modifier = Modifier
+            .size(22.dp)
+            .clip(CircleShape)
+            .then(
+                if (checked) {
+                    Modifier.background(color)
+                } else {
+                    Modifier.border(1.8.dp, color.copy(alpha = 0.35f), CircleShape)
+                }
+            ),
+        contentAlignment = Alignment.Center
+    ) {
         if (checked) {
-            drawCircle(color = color, radius = r - stroke / 2f)
-            val tick = Path().apply {
-                moveTo(size.width * 0.28f, size.height * 0.52f)
-                lineTo(size.width * 0.44f, size.height * 0.68f)
-                lineTo(size.width * 0.74f, size.height * 0.34f)
-            }
-            drawPath(
-                path = tick,
-                color = Color.White,
-                style = Stroke(
-                    width = 2.dp.toPx(),
-                    cap = StrokeCap.Round,
-                    join = StrokeJoin.Round
-                )
-            )
-        } else {
-            drawCircle(
-                color = color.copy(alpha = 0.35f),
-                radius = r - stroke / 2f,
-                style = Stroke(width = stroke)
+            Icon(
+                imageVector = MiuixIcons.Ok,
+                contentDescription = null,
+                tint = Color.White,
+                modifier = Modifier.size(14.dp)
             )
         }
     }

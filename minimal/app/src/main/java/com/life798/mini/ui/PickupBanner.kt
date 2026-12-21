@@ -1,6 +1,5 @@
 package com.life798.mini.ui
 
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
@@ -12,16 +11,13 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.StrokeJoin
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -35,6 +31,8 @@ import java.util.Date
 import java.util.Locale
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.icon.MiuixIcons
+import top.yukonga.miuix.kmp.icon.extended.Ok
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 /**
@@ -56,6 +54,7 @@ internal fun pendingPickup(
 ): List<LaundrySession> = sessions
     .asSequence()
     .filter { it.phase == LaundryPhase.Ended }
+    .filter { it.pickedUpAtMillis == null }
     .filter { now - pickupAt(it) <= PICKUP_WINDOW_MS }
     .sortedByDescending { pickupAt(it) }
     .toList()
@@ -125,26 +124,19 @@ internal fun PickupBanner(
                     tint = accent
                 )
             }
-            Canvas(
+            Box(
                 modifier = Modifier
                     .size(14.dp)
                     .align(Alignment.BottomEnd)
+                    .clip(CircleShape)
+                    .background(accent),
+                contentAlignment = Alignment.Center
             ) {
-                drawCircle(color = accent)
-                val w = size.minDimension
-                val tick = Path().apply {
-                    moveTo(w * 0.27f, w * 0.52f)
-                    lineTo(w * 0.44f, w * 0.69f)
-                    lineTo(w * 0.75f, w * 0.33f)
-                }
-                drawPath(
-                    path = tick,
-                    color = Color.White,
-                    style = Stroke(
-                        width = w * 0.16f,
-                        cap = StrokeCap.Round,
-                        join = StrokeJoin.Round
-                    )
+                Icon(
+                    imageVector = MiuixIcons.Ok,
+                    contentDescription = null,
+                    tint = Color.White,
+                    modifier = Modifier.size(10.dp)
                 )
             }
         }

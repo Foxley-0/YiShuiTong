@@ -7,6 +7,7 @@
         <item name="android:windowBackground">@color/window_background</item>
         <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:navigationBarColor">@android:color/transparent</item>
-        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightStatusBar">@bool/splash_light_bars</item>
     </style>
+    <bool name="splash_light_bars">true</bool>
 </resources>

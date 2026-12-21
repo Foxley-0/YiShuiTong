@@ -114,6 +114,7 @@ jobs:
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          UMENG_PUSH_MESSAGE_SECRET: ${{ secrets.UMENG_PUSH_MESSAGE_SECRET }}
         run: ./gradlew :app:assembleDebug --no-daemon --stacktrace
 
       - name: Upload debug APK
@@ -129,6 +130,7 @@ jobs:
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          UMENG_PUSH_MESSAGE_SECRET: ${{ secrets.UMENG_PUSH_MESSAGE_SECRET }}
         # 之前这里是 continue-on-error: true，结果 v1.2.0 的 release 构建
         # 因为 about_avatar.png 其实是 JPEG 而失败，被静默吞掉，
         # 发布出去的只有 debug 包。改成失败即中断，问题立刻可见。

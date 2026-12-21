@@ -63,28 +63,27 @@ class LaundryController(
     /** 冷启动恢复：读磁盘、清掉过期记录、推给界面、有进行中的就开轮询。 */
     fun restore() {
         sessions = store.load()
-        // 完成态不会自己消失，用户也未必会进状态页点「清除记录」。
-        // 不清的话它会在本地一直攒着（首页虽然只显示 24 小时内的，但没人需要
-        // 一条半年前的洗衣记录），所以启动时按 TTL 收一次。
+        // 完成态保留在「洗衣记录」里供查订单号、联系商家，但也不能无限攒着：
+        // 超过 [HISTORY_TTL_MS] 的旧记录在启动时清一次。
         if (prune(System.currentTimeMillis())) store.save(sessions)
         emit(sessions)
         schedule()
     }
 
     /**
-     * 清掉已完成超过 [ENDED_TTL_MS] 和已关闭的会话。
+     * 清掉超过 [HISTORY_TTL_MS] 的已完成 / 已关闭会话，以及超过 10 小时的异常运行态。
      *
      * @return 是否真的删了东西（决定要不要落盘）
      */
     private fun prune(now: Long): Boolean {
         val kept = sessions.filterNot { s ->
             when (s.phase) {
-                LaundryPhase.Ended ->
+                LaundryPhase.Ended, LaundryPhase.Closed ->
                     now - (s.finishedAtMillis ?: s.expectedEndMillis ?: s.startedAtMillis) >
-                        ENDED_TTL_MS
+                        HISTORY_TTL_MS
 
-                LaundryPhase.Closed -> true
-                else -> false
+                LaundryPhase.Starting, LaundryPhase.Running ->
+                    now - s.startedAtMillis > STALE_RUNNING_TTL_MS
             }
         }
         if (kept.size == sessions.size) return false
@@ -102,29 +101,76 @@ class LaundryController(
         refresh(session.sessionId)
     }
 
-    /** 用户点 × 移除；只删本地记录，不取消服务端订单。 */
-    fun dismiss(sessionId: String) {
-        sessions = sessions.filterNot { it.sessionId == sessionId }
-        persist()
+    /**
+     * 用户点「已取衣 / 已处理」：只清首页提醒，不删除本地记录、不取消服务端订单。
+     *
+     * 记录继续留在「洗衣记录」里，之后还能查订单号和联系商家。
+     */
+    fun markPickedUp(sessionId: String) {
+        val now = System.currentTimeMillis()
+        var changed = false
+        sessions = sessions.map { s ->
+            if (s.sessionId == sessionId && (s.pickedUpAtMillis == null || s.endNotifiedAtMillis == null)) {
+                changed = true
+                s.copy(
+                    pickedUpAtMillis = s.pickedUpAtMillis ?: now,
+                    // 已经手动取衣了，不用再补发「衣服可以取了」
+                    endNotifiedAtMillis = s.endNotifiedAtMillis ?: now,
+                )
+            } else {
+                s
+            }
+        }
+        if (changed) persist()
     }
 
     /**
-     * 「全部标记已取衣」：一次清掉所有完成态会话。
+     * 「全部标记已取衣」：只标记完成态会话，记录保留供之后查看。
      *
-     * 只处理 [LaundryPhase.Ended] —— 洗衣还在跑的那种不能顺手删掉，
-     * 否则首页正显示着的「洗衣中」卡会突然消失。
+     * 只处理 [LaundryPhase.Ended] —— 洗衣还在跑的那种不能顺手标记。
      *
-     * @return 清掉了几条
+     * @return 标记了几条
      */
-    fun dismissAllEnded(): Int {
-        val before = sessions.size
-        sessions = sessions.filterNot { it.phase == LaundryPhase.Ended }
-        val removed = before - sessions.size
-        if (removed > 0) {
-            AppLog.i("Laundry", "全部标记已取衣，清除 $removed 条完成记录")
+    fun markAllEndedPickedUp(): Int {
+        val now = System.currentTimeMillis()
+        var marked = 0
+        sessions = sessions.map { s ->
+            if (s.phase == LaundryPhase.Ended && s.pickedUpAtMillis == null) {
+                marked++
+                s.copy(
+                    pickedUpAtMillis = now,
+                    endNotifiedAtMillis = s.endNotifiedAtMillis ?: now,
+                )
+            } else {
+                s
+            }
+        }
+        if (marked > 0) {
+            AppLog.i("Laundry", "全部标记已取衣，保留 $marked 条完成记录")
             persist()
         }
-        return removed
+        return marked
+    }
+
+    /**
+     * 老版本记录没有下单手机号：登录态可用时用当前胖乖账号回填，保证历史记录也能看出是谁下的单。
+     * 已有号码的记录不动。
+     */
+    fun backfillOrderPhone(phone: String) {
+        if (phone.isBlank()) return
+        var changed = false
+        sessions = sessions.map { s ->
+            if (s.orderPhone.isBlank()) {
+                changed = true
+                s.copy(orderPhone = phone)
+            } else {
+                s
+            }
+        }
+        if (changed) {
+            AppLog.i("Laundry", "为历史洗衣记录回填下单手机号 ${AppLog.maskPhone(phone)}")
+            persist()
+        }
     }
 
     fun byId(sessionId: String): LaundrySession? =
@@ -261,12 +307,17 @@ class LaundryController(
             (d.deviceId.isNotBlank() && d.deviceId != current.deviceId)
         ) return
 
-        val phase = when (d.status) {
+        val mapped = when (d.status) {
             3 -> LaundryPhase.Ended
-            1 -> if (current.phase == LaundryPhase.Starting) LaundryPhase.Closed else current.phase
+            // 服务端说已关闭就是终态；以前 Running 阶段会忽略 1，订单被关单后卡片永远不掉
+            1 -> LaundryPhase.Closed
             2 -> LaundryPhase.Running
             else -> current.phase
         }
+        // 兜底：超过 10 小时还在 Starting / Running 的会话视为异常，按已关闭收掉
+        val stale = (mapped == LaundryPhase.Starting || mapped == LaundryPhase.Running) &&
+            System.currentTimeMillis() - current.startedAtMillis > STALE_RUNNING_TTL_MS
+        val phase = if (stale) LaundryPhase.Closed else mapped
         if (phase != current.phase) {
             AppLog.i(
                 "Laundry",
@@ -284,6 +335,7 @@ class LaundryController(
             deviceName = d.deviceName.ifBlank { current.deviceName },
             shopName = d.shopName.ifBlank { current.shopName },
             skuName = d.program.ifBlank { current.skuName },
+            contacts = d.contacts.ifEmpty { current.contacts },
         )
         // 已被用户移除的记录，迟到响应不能恢复
         if (sessions.none { it.sessionId == sessionId }) return
@@ -302,7 +354,10 @@ class LaundryController(
         fun backoffMillis(failures: Int): Long =
             POLL_INTERVAL_MS + (failures - 1).coerceIn(0, 2) * 10_000L
 
-        /** 完成态记录保留 7 天：首页只看 24 小时内的，再往前就该清了。 */
-        const val ENDED_TTL_MS = 7L * 24 * 60 * 60 * 1000
+        /** 已完成 / 已关闭订单在「洗衣记录」里保留 7 天，方便之后查订单号、联系商家。 */
+        const val HISTORY_TTL_MS = 7L * 24 * 60 * 60 * 1000
+
+        /** 进行中超过 10 小时视为异常会话，直接收掉。 */
+        const val STALE_RUNNING_TTL_MS = 10L * 60 * 60 * 1000
     }
 }

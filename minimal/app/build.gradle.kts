@@ -4,6 +4,7 @@ plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.plugin.compose")
 }
+apply(plugin = "com.efs.sdk.plugin")
 
 // 敏感配置从 minimal/secrets.properties 读取，该文件不进版本控制。
 // CI 由 workflow 从 GitHub Secrets 生成，本地开发自行创建。
@@ -19,14 +20,17 @@ android {
     compileSdk = 37
 
     defaultConfig {
+        buildConfigField("String", "UMENG_MESSAGE_SECRET", "\"${System.getenv("UMENG_PUSH_MESSAGE_SECRET") ?: ""}\"")
+        manifestPlaceholders["UMENG_MESSAGE_SECRET"] = System.getenv("UMENG_PUSH_MESSAGE_SECRET") ?: ""
+
         applicationId = "com.life798.mini"
         minSdk = 26
         targetSdk = 35
-        // 2.5.0 —— 通知权限引导、未登录提醒可选永不提醒、完整更新说明与更新线路调整。
-        // versionCode 38 接在 2.4.0(37) 之后，保证从任何旧包都能直接覆盖安装。
+        // 2.6.0 —— 友盟统计/性能/推送、洗衣记录与下单手机号、隐私说明、启动动画与胖乖饮水修复。
+        // versionCode 39 接在 2.5.0(38) 之后，保证从任何旧包都能直接覆盖安装。
         // 版本号只进不退：beta 用满 2.0.x 之后，正式版直接上 2.1.0。
-        versionCode = 38
-        versionName = "2.5.0"
+        versionCode = 39
+        versionName = "2.6.0"
 
         buildConfigField("String", "API_GATEWAY", "\"${secret("API_GATEWAY")}\"")
         buildConfigField("String", "APP_SIGN_SALT", "\"${secret("APP_SIGN_SALT")}\"")
@@ -105,6 +109,27 @@ android {
     }
 }
 
+// APM 插件只提供 Groovy 字段（无 setter），Kotlin DSL 用反射写入 efs 扩展配置
+run {
+    val ext = extensions.getByName("efs")
+    fun setField(name: String, value: Any?) {
+        var c: Class<*>? = ext.javaClass
+        while (c != null) {
+            val f = c.declaredFields.firstOrNull { it.name == name }
+            if (f != null) {
+                f.isAccessible = true
+                f.set(ext, value)
+                return
+            }
+            c = c.superclass
+        }
+        error("efs extension missing field: $name")
+    }
+    setField("enable", true)
+    setField("whiteList", listOf("com.life798.mini"))
+    setField("blackList", emptyList<String>())
+}
+
 kotlin {
     jvmToolchain(21)
     compilerOptions {
@@ -151,4 +176,8 @@ dependencies {
     implementation("androidx.datastore:datastore-preferences:1.1.1")
 
     testImplementation("junit:junit:4.13.2")
+    implementation("com.umeng.umsdk:common:+")
+    implementation("com.umeng.umsdk:asms:+")
+    implementation("com.umeng.umsdk:apm:+")
+    implementation("com.umeng.umsdk:push:+")
 }

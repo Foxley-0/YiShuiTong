@@ -40,8 +40,6 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.Font
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -449,15 +447,5 @@ private fun SectionTitle(title: String) {
 
 private const val LOGO_SPACER_KEY = "logoSpacer"
 private const val DEVELOPER_URL = "https://github.com/Foxley-0/YiShuiTong"
-
-/**
- * 标题艺术字：霞鹜漫黑（LXGW Marker Gothic）只保留「一水通」三个字的子集，1.8 KB。
- *
- * 按 SIL OFL 的保留名称条款，做过裁剪的衍生字体不能再叫原名，所以内部的
- * family / PostScript 名改成了 YST Marker，版权与授权声明仍保留在字体里。
- *
- * 放在文件顶层而不是 composable 内部：FontFamily 每次重组新建会触发字形重新加载。
- */
-private val YstTitleFont: FontFamily = FontFamily(Font(R.font.yst_marker))
 
 private val HERO_EXTRA_TOP = 40.dp

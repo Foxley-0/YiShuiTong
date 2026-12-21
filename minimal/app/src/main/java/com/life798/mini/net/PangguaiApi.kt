@@ -36,12 +36,14 @@ class PangguaiApi(
 
     private val appContext = context.applicationContext
 
-    private val client: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(5, TimeUnit.SECONDS)
-        .readTimeout(10, TimeUnit.SECONDS)
-        .callTimeout(15, TimeUnit.SECONDS)
-        .retryOnConnectionFailure(false)
-        .build()
+    private val client by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(5, TimeUnit.SECONDS)
+            .readTimeout(10, TimeUnit.SECONDS)
+            .callTimeout(15, TimeUnit.SECONDS)
+            .retryOnConnectionFailure(false)
+            .build()
+    }
 
     /**
      * 设备指纹。随机 64 位 hex 并持久化：
@@ -140,12 +142,14 @@ class PangguaiApi(
         path: String,
         body: FormBody,
         token: String,
-    ): ApiResult<JSONObject> = execute(path, body, token)
+        headers: Map<String, String> = emptyMap(),
+    ): ApiResult<JSONObject> = execute(path, body, token, headers)
 
     private suspend fun execute(
         path: String,
         body: FormBody,
         token: String?,
+        headers: Map<String, String> = emptyMap(),
     ): ApiResult<JSONObject> = withContext(Dispatchers.IO) {
         if (base.isBlank()) {
             return@withContext ApiResult.Err("未配置胖乖接口地址")
@@ -162,6 +166,9 @@ class PangguaiApi(
                 .header("User-Agent", userAgent())
                 .post(body)
 
+            // 额外请求头（目前只有 unlock 的 imei / categoryCode / lat / lng）
+            headers.forEach { (k, v) -> if (v.isNotBlank()) builder.header(k, v) }
+
             if (token == null) {
                 // 登录链路：服务端不校验 sign
                 builder.header("sign", "0".repeat(64))
@@ -175,6 +182,24 @@ class PangguaiApi(
                             "&token=$token&version=$VERSION&$path"
                     )
                 )
+                // 官方 HeadInterceptor：unlock 额外按位置风控算法加签（timestamp 必须与头一致）
+                if (path in RISK_SIGN_PATHS) {
+                    val categoryCode = headers["categoryCode"].orEmpty()
+                    val imei = headers["imei"].orEmpty()
+                    if (categoryCode.isNotBlank() && imei.isNotBlank()) {
+                        val lat = headers["lat"].orEmpty()
+                        val lng = headers["lng"].orEmpty()
+                        builder.header(
+                            "orderRiskSign",
+                            sha256Hex(
+                                "appSecret=$SIGN_SECRET&categoryCode=$categoryCode" +
+                                    "&channel=$CHANNEL&imei=$imei&lat=$lat&lng=$lng" +
+                                    "&timestamp=$ts&token=$token&version=$VERSION&$path"
+                            )
+                        )
+                        builder.header("orderRiskTimestamp", ts)
+                    }
+                }
             }
 
             client.newCall(builder.build()).execute().use { resp ->
@@ -209,20 +234,24 @@ class PangguaiApi(
 
     /**
      * 必须和官方 App 的 UA 完全一致：服务端会从 `version:` / `build:` 字段读客户端版本。
-     * 抓包原文：`QEUser/1.145.0 (com.qiekj.user; build:299; Android 13; `
-     * `userChannel:android_app; version:1.145.0) OkHttp/4.12.0`
-     * 之前写成 `... Android 13; <机型>)`，少了 userChannel 和 version，
-     * 是 `/goods/scan/v2` 返回「版本过低」的嫌疑之一。
+     * 抓包原文（1.153.0 / 405）：`QEUser/1.153.0 (com.qiekj.user; build:405; Android 17; `
+     * `userChannel:android_app; version:1.153.0) OkHttp/4.12.0`
      */
     private fun userAgent(): String =
-        "QEUser/$VERSION (com.qiekj.user; build:299; Android ${Build.VERSION.RELEASE}; " +
+        "QEUser/$VERSION (com.qiekj.user; build:$BUILD; Android ${Build.VERSION.RELEASE}; " +
             "userChannel:$CHANNEL; version:$VERSION) OkHttp/4.12.0"
 
     private companion object {
         const val CHANNEL = "android_app"
 
         /** 客户端版本。服务端升级后可能要求更高的版本号，集中在这里改。 */
-        const val VERSION = "1.145.0"
+        const val VERSION = "1.153.0"
+
+        /** 与 [VERSION] 对应的 build 号，只出现在 UA 里。 */
+        const val BUILD = "405"
+
+        /** 官方对这几个接口额外计算 orderRiskSign（/trade/create 本工程未走，未列）。 */
+        val RISK_SIGN_PATHS = setOf("/goods/water/unlock", "/goods/shower/unlock")
 
         /**
          * 官方 `HeadInterceptor` 里的 appSecret（代码里 Base64 解码后的常量）。

@@ -22,12 +22,14 @@ import java.util.concurrent.TimeUnit
  */
 class UpdateApi(private val repo: String = DEFAULT_REPO) {
 
-    private val client: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(6, TimeUnit.SECONDS)
-        .readTimeout(8, TimeUnit.SECONDS)
-        .callTimeout(12, TimeUnit.SECONDS)
-        .retryOnConnectionFailure(false)
-        .build()
+    private val client by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(6, TimeUnit.SECONDS)
+            .readTimeout(8, TimeUnit.SECONDS)
+            .callTimeout(12, TimeUnit.SECONDS)
+            .retryOnConnectionFailure(false)
+            .build()
+    }
 
     suspend fun latest(): ApiResult<UpdateInfo> = withContext(Dispatchers.IO) {
         val request = Request.Builder()

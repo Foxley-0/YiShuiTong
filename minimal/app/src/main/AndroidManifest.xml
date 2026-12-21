@@ -22,6 +22,8 @@
     <uses-permission android:name="android.permission.POST_PROMOTED_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <!-- 仅在有设备运行时持有唤醒锁，保证熄屏后通知仍能按分钟刷新；退出即释放 -->
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
 
     <uses-feature
         android:name="android.hardware.camera"
@@ -30,7 +32,11 @@
         android:name="android.hardware.camera.autofocus"
         android:required="false" />
 
+
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+
     <application
+        android:extractNativeLibs="true"
         android:name=".App"
         android:allowBackup="false"
         android:enableOnBackInvokedCallback="false"
@@ -40,6 +46,14 @@
         android:supportsRtl="true"
         android:theme="@style/Theme.Life798Mini"
         android:usesCleartextTraffic="false">
+        <!-- 友盟推送配置（UMENG_MESSAGE_SECRET 用 manifestPlaceholder，构建期从环境变量注入） -->
+        <meta-data
+            android:name="UMENG_APPKEY"
+            android:value="6b293fb640f6653948954ff2" />
+        <meta-data
+            android:name="UMENG_MESSAGE_SECRET"
+            android:value="${UMENG_MESSAGE_SECRET}" />
+
 
         <activity
             android:name=".MainActivity"
@@ -61,6 +75,7 @@
         <service
             android:name=".core.SessionWatchService"
             android:exported="false"
+            android:stopWithTask="false"
             android:foregroundServiceType="specialUse">
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
