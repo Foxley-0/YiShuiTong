@@ -30,6 +30,8 @@ import androidx.compose.ui.unit.sp
 import com.life798.mini.core.AppLog
 import com.life798.mini.core.laundry.LaundryPhase
 import com.life798.mini.core.laundry.LaundrySession
+import com.life798.mini.core.laundry.LaundryUiLogic
+import com.life798.mini.core.laundry.washerDisplayName
 import com.life798.mini.ui.devicecard.DeviceIcons
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.CardDefaults
@@ -49,9 +51,8 @@ import java.util.Locale
 /**
  * 洗衣记录页。
  *
- * 点过「已取衣」之后记录不再出现在首页横幅里，但订单号和商家电话不能跟着丢，
- * 统一收在这里：按开始时间倒序，点任意一单回到 [PangguaiWashingScreen] 查看
- * 完整明细、复制订单号、联系商家。
+ * 只收终态订单（已完成含未取衣 / 已关闭），按开始时间倒序；进行中的会话不进这里。
+ * 点任意一单进入只读回执详情 [LaundryRecordDetailScreen]，只传 sessionId，不重新请求服务端。
  */
 @Composable
 fun LaundryHistoryScreen(
@@ -60,7 +61,7 @@ fun LaundryHistoryScreen(
     onOpen: (LaundrySession) -> Unit,
 ) {
     val cs = MiuixTheme.colorScheme
-    val sorted = remember(sessions) { sessions.sortedByDescending { it.startedAtMillis } }
+    val sorted = remember(sessions) { LaundryUiLogic.historyRecords(sessions) }
 
     Column(
         modifier = Modifier
@@ -83,7 +84,7 @@ fun LaundryHistoryScreen(
 
         if (sorted.isEmpty()) {
             Box(
-                modifier = Modifier.fillMaxSize().padding(horizontal = 32.dp),
+                modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
                 contentAlignment = Alignment.Center
             ) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -176,7 +177,7 @@ private fun LaundryHistoryCard(session: LaundrySession, onClick: () -> Unit) {
             Column(Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        text = session.deviceName.ifBlank { "胖乖洗衣机" },
+                        text = washerDisplayName(session.deviceName),
                         fontSize = 15.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = cs.onSurface,
@@ -242,10 +243,7 @@ private fun LaundryHistoryCard(session: LaundrySession, onClick: () -> Unit) {
     }
 }
 
-private fun historyStatus(s: LaundrySession): String = when {
-    s.phase == LaundryPhase.Ended && s.pickedUpAtMillis == null -> "待取衣"
-    else -> s.statusLabel
-}
+private fun historyStatus(s: LaundrySession): String = LaundryUiLogic.recordStatusLabel(s)
 
 private fun historyTimeLine(s: LaundrySession): String {
     val fmt = SimpleDateFormat("MM-dd HH:mm", Locale.CHINA)

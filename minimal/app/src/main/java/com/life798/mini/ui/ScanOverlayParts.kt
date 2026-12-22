@@ -70,7 +70,7 @@ import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.extended.Add
 import top.yukonga.miuix.kmp.icon.extended.ChevronForward
-import top.yukonga.miuix.kmp.icon.extended.Ok
+import top.yukonga.miuix.kmp.icon.basic.Check
 import top.yukonga.miuix.kmp.icon.extended.Scan
 import top.yukonga.miuix.kmp.icon.extended.Settings
 import top.yukonga.miuix.kmp.theme.MiuixTheme
@@ -109,7 +109,7 @@ internal fun PageTop() {
         )
         Spacer(Modifier.height(5.dp))
         Text(
-            text = "对准设备上的二维码，即刻开始用水",
+            text = "将设备二维码置于画面内，即刻开始用水",
             color = cs.onSurfaceVariantSummary,
             fontSize = 13.sp,
             lineHeight = 19.sp
@@ -198,7 +198,15 @@ internal fun HeroCard(
                 }
                 if (devices.size < MAX_DEVICES) {
                     Spacer(Modifier.height(12.dp))
-                    PrimaryButton(enabled = enabled, onClick = onStartScan)
+                    // 有设备时同样保留时钟圆钮入口，否则删除「最近 7 天」文字入口后
+                    // 运行中状态将无法打开最近记录抽屉。
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        GhostButton(enabled = enabled, onClick = onOpenRecent)
+                        PrimaryButton(enabled = enabled, onClick = onStartScan)
+                    }
                 }
             }
         }
@@ -292,7 +300,7 @@ private fun PrimaryButton(enabled: Boolean, onClick: () -> Unit) {
         )
         Spacer(Modifier.width(7.dp))
         Text(
-            text = "点击启动扫描",
+            text = "开始扫描",
             fontSize = 15.sp,
             fontWeight = FontWeight.SemiBold,
             letterSpacing = 0.2.sp
@@ -347,7 +355,6 @@ internal fun DeviceSection(
     onToggleManage: () -> Unit,
     onRename: (DeviceCardItem) -> Unit,
     onRemove: () -> Unit,
-    onOpenRecent: () -> Unit,
     onOpenLaundryHistory: () -> Unit = {},
     bottomInset: Dp,
     modifier: Modifier = Modifier,
@@ -419,30 +426,6 @@ internal fun DeviceSection(
                 ) {
                     Text(
                         text = "洗衣记录",
-                        color = cs.primary,
-                        fontSize = 12.5.sp,
-                        fontWeight = FontWeight.Medium
-                    )
-                    Icon(
-                        imageVector = MiuixIcons.ChevronForward,
-                        contentDescription = null,
-                        modifier = Modifier.size(13.dp),
-                        tint = cs.primary
-                    )
-                }
-                Spacer(Modifier.width(2.dp))
-                // 入口常显，不跟「有没有常用设备」绑在一起 ——
-                // 一台都没保存的时候恰恰最需要它：扫过的设备只在流水里找得到
-                Row(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .clickable(onClick = onOpenRecent)
-                        .padding(horizontal = 6.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(1.dp)
-                ) {
-                    Text(
-                        text = "最近 7 天",
                         color = cs.primary,
                         fontSize = 12.5.sp,
                         fontWeight = FontWeight.Medium
@@ -545,7 +528,7 @@ private fun SelectCircle(checked: Boolean, color: Color) {
     ) {
         if (checked) {
             Icon(
-                imageVector = MiuixIcons.Ok,
+                imageVector = MiuixIcons.Basic.Check,
                 contentDescription = null,
                 tint = Color.White,
                 modifier = Modifier.size(14.dp)

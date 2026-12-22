@@ -5,6 +5,8 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.widget.Toast
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
@@ -32,7 +34,11 @@ import com.life798.mini.core.PgBillSync
 import com.life798.mini.core.RawSession
 import com.life798.mini.core.SessionState
 import com.life798.mini.core.SessionWatchService
+import com.life798.mini.core.StartupGate
+import com.life798.mini.core.StartupDestination
+import com.life798.mini.core.UpdateChannel
 import com.life798.mini.core.UpdateInfo
+import com.life798.mini.core.UiPrefs
 import com.life798.mini.core.auth.Hui798Auth
 import com.life798.mini.core.auth.PangguaiAuth
 import com.life798.mini.core.isAuthError
@@ -46,6 +52,7 @@ import com.life798.mini.net.PgAlipayLaunch
 import com.life798.mini.net.PgSku
 import com.life798.mini.net.PgWasherReady
 import com.life798.mini.net.UpdateApi
+import com.life798.mini.net.UpdateEndpoints
 import com.life798.mini.net.WaterApi
 import com.life798.mini.scan.QrParser
 import com.life798.mini.scan.QrResult
@@ -58,9 +65,13 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
+import java.util.concurrent.Executors
+import kotlin.coroutines.resume
 import kotlin.random.Random
 
 /**
@@ -70,15 +81,6 @@ import kotlin.random.Random
  * 这样用户关完水切到「用量」页就能看到这一笔，不用手动下拉。
  */
 private const val BILL_SETTLE_DELAY_MS = 8000L
-
-/**
- * 冷启动校验 token 的超时。
- *
- * 校验本身只是一次 `GET /acc/view-info`，正常几百毫秒。
- * 但网络差的时候不能让用户盯着加载页等，超时就按「已登录」放行 ——
- * 宁可后面某个请求失败再处理，也不能因为没网把人挡在门外。
- */
-private const val AUTH_CHECK_TIMEOUT_MS = 3000L
 
 /**
  * 启动成功后补 `gene.time`（会话身份证）的节奏。
@@ -190,6 +192,8 @@ data class UiState(
     val updateDismissed: Boolean = false,
     /** 正在探测下载线路，按钮显示「准备中…」。 */
     val updatePreparing: Boolean = false,
+    /** 当前选中的更新渠道：检查与下载都跟随它，默认 Gitee。 */
+    val updateChannel: UpdateChannel = UpdateChannel.GITEE,
     /** 探测好的下载地址，界面拿到就打开浏览器并清空。 */
     val updateDownloadUrl: String? = null,
     /** 胖乖洗衣机扫码卡片；null 表示当前没有待启动的胖乖设备。 */
@@ -294,10 +298,13 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
     /** 当前会话的落盘记录，用来在进程被杀后重新认领「还在流水」的设备。 */
     private val sessionStore = DeviceSessionStore(app, Platform.HUI798)
 
+    private val uiPrefs = UiPrefs(app)
+
     private val _ui = MutableStateFlow(
         UiState(
             configured = api.isConfigured,
             pangguaiConfigured = pangguaiApi.isConfigured,
+            updateChannel = uiPrefs.updateChannel,
         )
     )
 
@@ -388,6 +395,12 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
 
     private val updateApi = UpdateApi()
     private var updateJob: Job? = null
+    private var updateDownloadJob: Job? = null
+
+    /** 冷启动 token 校验放在独立守护线程池里执行：网络阻塞时门禁也能按 5 秒硬超时返回。 */
+    private val verifyExecutor = Executors.newCachedThreadPool { r ->
+        Thread(r, "startup-verify").apply { isDaemon = true }
+    }
 
     /** 胖乖洗衣机扫码预检；新扫码 / 清卡片时取消，防止旧结果覆盖新设备。 */
     private var washerPrepareJob: Job? = null
@@ -400,71 +413,93 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
             checkUpdate(silent = true)
         }
 
-        // 首帧绘制时就能读本地账号、发请求，无需等主线程完成布局。
+        // 首帧绘制时就能读本地账号、判断联网并并行校验 token；与开屏动画并行，不等更新/账单/引擎。
         viewModelScope.launch(Dispatchers.IO) {
+            val t0 = android.os.SystemClock.elapsedRealtime()
             val stored = sessionPrefs.loadAll()
-            val pending = stored.values.filter { it.isActive }
-            _ui.update { it.copy(accounts = stored, ready = pending.isEmpty()) }
-            // 老洗衣记录可能没有下单手机号：用当前胖乖账号回填
-            laundryController.backfillOrderPhone(stored[Platform.PANGGUAI]?.phone.orEmpty())
+            val online = isNetworkOnline()
+            val tokenCount = stored.values.count { it.token.isNotBlank() }
+            AppLog.i("Startup", "启动门禁开始 token=$tokenCount online=$online")
+            val result = StartupGate.evaluate(
+                stored = stored,
+                online = online,
+                verifyTimeoutMs = StartupGate.DEFAULT_VERIFY_TIMEOUT_MS,
+            ) { platform, token -> verifyBounded(platform, token) }
+            val elapsed = android.os.SystemClock.elapsedRealtime() - t0
+            AppLog.i(
+                "Startup",
+                "启动门禁完成 ${elapsed}ms destination=${result.destination} " +
+                    "verify=${result.verifyAttempted}"
+            )
 
-            // 仅预热识别模型。相机仍由扫码页在用户点击后绑定；未登录时不占用内存。
-            if (pending.isNotEmpty()) launch { WxQrEngine.init(app) }
+            // 只把变化落盘：明确失效的平台清凭证，校验通过带回的新手机号/uid 回写
+            for (platform in Platform.entries) {
+                val next = result.accounts.getValue(platform)
+                val before = stored[platform] ?: PlatformSession(platform)
+                when {
+                    next.state == SessionState.EXPIRED -> sessionPrefs.clear(platform)
+                    next.isActive && (next.uid != before.uid || next.phone != before.phone) ->
+                        sessionPrefs.save(platform, next.token, next.uid, next.phone)
+                }
+            }
 
-            // 校验并行执行，首个成功的账号立即显示首页。另一平台只更新自己的状态。
-            val checks = pending.map { session -> launch { verifyStored(session) } }
-            if (pending.none { it.platform == Platform.HUI798 }) refreshCaptcha(Platform.HUI798)
-            // 阻塞式网络请求可能比协程超时更晚返回，超时只结束首屏等待。
-            withTimeoutOrNull(AUTH_CHECK_TIMEOUT_MS) { checks.forEach { it.join() } }
-            if (!_ui.value.ready) _ui.update { it.copy(ready = true) }
+            withContext(Dispatchers.Main.immediate) {
+                _ui.update { state ->
+                    val forms = state.forms.toMutableMap()
+                    for (platform in Platform.entries) {
+                        val next = result.accounts.getValue(platform)
+                        if (next.state == SessionState.EXPIRED && next.phone.isNotBlank()) {
+                            val form = state.form(platform)
+                            if (form.phone.isBlank()) {
+                                forms[platform] = form.copy(phone = next.phone)
+                            }
+                        }
+                    }
+                    state.copy(accounts = result.accounts, ready = true, forms = forms)
+                }
+                val hui = result.accounts.getValue(Platform.HUI798)
+                val pg = result.accounts.getValue(Platform.PANGGUAI)
+                // 老洗衣记录可能没有下单手机号：用当前胖乖账号回填
+                laundryController.backfillOrderPhone(pg.phone)
+                // 仅预热识别模型（独立协程，不参与门禁等待）
+                if (tokenCount > 0) launch(Dispatchers.IO) { WxQrEngine.init(app) }
+                if (pg.isActive) laundryController.resume() else laundryController.stop()
+                if (hui.isActive) {
+                    restoreSession(hui.token)
+                } else {
+                    refreshCaptcha(Platform.HUI798)
+                }
+            }
         }
     }
+
+    /** 用 ConnectivityManager 判断当前是否有可用网络；查询异常按在线处理。 */
+    private fun isNetworkOnline(): Boolean = runCatching {
+        val cm = app.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            ?: return@runCatching true
+        val network = cm.activeNetwork ?: return@runCatching false
+        val caps = cm.getNetworkCapabilities(network) ?: return@runCatching false
+        caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+    }.getOrDefault(true)
 
     /**
-     * 冷启动校验一个平台。
-     *
-     * - 通过：标记 ACTIVE，并以服务端返回的手机号为准（防止磁盘上的 phone 与 token 不匹配）
-     * - 明确失效：标记 EXPIRED，只清这个平台
-     * - 超时 / 网络失败：按已登录放行，沿用原有策略；真过期了下一次业务请求会走 handleAuthError
+     * 在线校验 token：放到独立线程池执行，配合门禁 5 秒超时。
+     * 超时后门禁立刻放行，迟到的结果被丢弃，不会把账号误判成失效。
      */
-    private suspend fun verifyStored(session: PlatformSession) {
-        val auth = auths[session.platform] ?: return
-        val result = auth.verify(session.token)
-        // 另一平台已进入首页时，用户可能已经退出或切换了这个账号。
-        withContext(Dispatchers.Main.immediate) {
-            if (_ui.value.account(session.platform) != session) return@withContext
-            applyVerification(session, result)
-            if (session.platform == Platform.HUI798) {
-                val current = _ui.value.account(Platform.HUI798)
-                if (current.isActive && current.token == session.token) restoreSession(current.token)
-                else if (!current.isActive) refreshCaptcha(Platform.HUI798)
+    private suspend fun verifyBounded(
+        platform: Platform,
+        token: String,
+    ): ApiResult<AccountInfo> = suspendCancellableCoroutine { cont ->
+        val future = verifyExecutor.submit {
+            val result = try {
+                val auth = auths[platform]
+                if (auth == null) ApiResult.Err("不支持的平台") else runBlocking { auth.verify(token) }
+            } catch (e: Throwable) {
+                ApiResult.Err(e.message ?: "校验失败")
             }
+            if (cont.isActive) cont.resume(result)
         }
-    }
-
-    private suspend fun applyVerification(session: PlatformSession, result: ApiResult<AccountInfo>) {
-        when {
-            result is ApiResult.Ok -> {
-                AppLog.i("Auth", "${session.platform.label} 冷启动校验通过")
-                // uid 和 phone 必须分开取：798 的 data.id 是账号 id，pn 才是手机号。
-                // phone 是账本 owner，取错了会把老账本甩到另一个 key 上。
-                markActive(
-                    platform = session.platform,
-                    token = session.token,
-                    uid = result.data.uid.ifBlank { session.uid },
-                    phone = result.data.phone.ifBlank { session.phone },
-                )
-            }
-
-            result is ApiResult.Err && isAuthError(session.platform, result.code) -> {
-                AppLog.w("Auth", "${session.platform.label} 凭证已失效 code=${result.code}，清除")
-                markExpired(session.platform)
-            }
-
-            else -> {
-                AppLog.w("Auth", "${session.platform.label} 冷启动校验未完成，按已登录放行")
-            }
-        }
+        cont.invokeOnCancellation { future.cancel(true) }
     }
 
     // ---------------- 登录 ----------------
@@ -1717,6 +1752,8 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
         runCatching { app.unregisterReceiver(sessionEndReceiver) }
         smsTimers.values.forEach { it.cancel() }
         updateJob?.cancel()
+        updateDownloadJob?.cancel()
+        verifyExecutor.shutdownNow()
     }
 
     // ---------------- 检查更新 ----------------
@@ -1728,55 +1765,106 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
      *               false = 用户主动点「检查更新」：失败要明确告诉他为什么。
      */
     fun checkUpdate(silent: Boolean) {
+        val channel = _ui.value.updateChannel
         updateJob?.cancel()
+        AppLog.i("Update", "检查更新 channel=${channel.id} silent=$silent")
         updateJob = viewModelScope.launch {
-            _ui.value = _ui.value.copy(
-                updateChecking = true,
-                updateError = null,
-                updateUpToDate = false,
-            )
-            val result = updateApi.latest()
-            _ui.value = when {
-                // 有新版本 → 交给弹窗
-                result is ApiResult.Ok &&
-                    isNewerVersion(result.data.version, BuildConfig.VERSION_NAME) -> {
-                    AppLog.i(
-                        "Update",
-                        "发现新版本 ${result.data.version}（当前 ${BuildConfig.VERSION_NAME}）"
-                    )
-                    _ui.value.copy(
-                        updateChecking = false,
-                        updateInfo = result.data,
-                        // 重新检查到新版本时把「以后再说」的开关复位，
-                        // 否则用户上次关掉之后，再点检查就永远不弹了
-                        updateDismissed = false,
-                        updateError = null,
-                    )
-                }
+            _ui.update {
+                it.copy(
+                    updateChecking = true,
+                    updateError = null,
+                    updateUpToDate = false,
+                )
+            }
+            val result = updateApi.latest(channel)
+            // 渠道已切换 / 任务已被取消：旧渠道的结果直接丢弃，不跨渠道复用
+            if (!isActive || _ui.value.updateChannel != channel) return@launch
+            _ui.update { state ->
+                if (state.updateChannel != channel) return@update state
+                when {
+                    // 有新版本 → 交给弹窗（仍在同一渠道内）
+                    result is ApiResult.Ok &&
+                        isNewerVersion(result.data.version, BuildConfig.VERSION_NAME) -> {
+                        AppLog.i(
+                            "Update",
+                            "发现新版本 ${result.data.version}（当前 ${BuildConfig.VERSION_NAME}）" +
+                                " channel=${channel.id}"
+                        )
+                        state.copy(
+                            updateChecking = false,
+                            updateInfo = result.data,
+                            // 重新检查到新版本时把「以后再说」的开关复位
+                            updateDismissed = false,
+                            updateError = null,
+                            updateUpToDate = false,
+                        )
+                    }
 
-                // 已是最新
-                result is ApiResult.Ok -> {
-                    AppLog.i("Update", "已是最新 ${BuildConfig.VERSION_NAME}")
-                    _ui.value.copy(
-                        updateChecking = false,
-                        updateInfo = null,
-                        updateUpToDate = !silent,
-                        updateError = null,
-                    )
-                }
+                    // 已是最新（只有成功响应 + 版本不新才成立）
+                    result is ApiResult.Ok -> {
+                        AppLog.i(
+                            "Update",
+                            "已是最新 ${BuildConfig.VERSION_NAME} channel=${channel.id}"
+                        )
+                        state.copy(
+                            updateChecking = false,
+                            updateInfo = null,
+                            updateUpToDate = !silent,
+                            updateError = null,
+                        )
+                    }
 
-                // 失败
-                else -> {
-                    val msg = (result as ApiResult.Err).message
-                    if (silent) {
-                        AppLog.i("Update", "自动检查失败（静默）：$msg")
-                        _ui.value.copy(updateChecking = false)
-                    } else {
-                        _ui.value.copy(updateChecking = false, updateError = msg)
+                    // 失败：绝不显示「已是最新」；手动检查给出失败原因，静默检查不打扰
+                    else -> {
+                        val msg = (result as ApiResult.Err).message
+                        if (silent) {
+                            AppLog.i("Update", "静默检查失败 channel=${channel.id}: $msg")
+                            state.copy(
+                                updateChecking = false,
+                                updateInfo = null,
+                                updateUpToDate = false,
+                            )
+                        } else {
+                            AppLog.w("Update", "检查失败 channel=${channel.id}: $msg")
+                            state.copy(
+                                updateChecking = false,
+                                updateInfo = null,
+                                updateUpToDate = false,
+                                updateError = msg,
+                            )
+                        }
                     }
                 }
             }
         }
+    }
+
+    /**
+     * 切换更新渠道：持久化到 UiPrefs，取消旧请求，清掉旧结果 / 错误 / 弹窗，
+     * 随即按新渠道重新检查（不静默换渠道）。
+     */
+    fun setUpdateChannel(channel: UpdateChannel) {
+        val current = _ui.value.updateChannel
+        if (current == channel) return
+        uiPrefs.updateChannel = channel
+        updateJob?.cancel()
+        updateJob = null
+        updateDownloadJob?.cancel()
+        updateDownloadJob = null
+        AppLog.i("Update", "切换更新渠道 ${current.id} -> ${channel.id}")
+        _ui.update {
+            it.copy(
+                updateChannel = channel,
+                updateChecking = false,
+                updateInfo = null,
+                updateError = null,
+                updateUpToDate = false,
+                updateDismissed = false,
+                updatePreparing = false,
+                updateDownloadUrl = null,
+            )
+        }
+        checkUpdate(silent = false)
     }
 
     /** 「以后再说」：只关这一次，下次启动还会提醒。 */
@@ -1785,20 +1873,29 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
     }
 
     /**
-     * 「立即更新」：先探测哪条线路能通，再把地址交给界面打开。
+     * 「立即更新」：按结果所属渠道给出下载 / 页面地址。
      *
-     * 探测上限约 12 秒（原链 6 秒 + ghfast.top 6 秒）；全挂就退回 release 页面，
-     * 至少让用户能看到发生了什么，而不是一个点了没反应的按钮。
+     * - Gitee：直接打开 browser_download_url（无 APK 打开 Gitee release 页），不走 GithubMirror；
+     * - GitHub：探测镜像，全失败退回 GitHub release 页；
+     * 切换渠道会取消本次准备并清空一次性地址。
      */
     fun downloadUpdate() {
-        val info = _ui.value.updateInfo ?: return
-        if (_ui.value.updatePreparing) return
-        viewModelScope.launch {
-            _ui.value = _ui.value.copy(updatePreparing = true)
-            val apk = info.apkUrl
-            val target = if (apk != null) GithubMirror.resolve(apk) ?: info.pageUrl else info.pageUrl
-            AppLog.i("Update", "下载地址: $target")
-            _ui.value = _ui.value.copy(updatePreparing = false, updateDownloadUrl = target)
+        val state = _ui.value
+        val info = state.updateInfo ?: return
+        if (state.updatePreparing) return
+        val channel = info.channel
+        updateDownloadJob?.cancel()
+        updateDownloadJob = viewModelScope.launch {
+            _ui.update { it.copy(updatePreparing = true) }
+            val target = UpdateEndpoints.downloadTarget(
+                channel = channel,
+                apkUrl = info.apkUrl,
+                pageUrl = info.pageUrl,
+                githubResolve = { GithubMirror.resolve(it) },
+            )
+            if (!isActive || _ui.value.updateChannel != channel) return@launch
+            AppLog.i("Update", "下载地址(${channel.id}): $target")
+            _ui.update { it.copy(updatePreparing = false, updateDownloadUrl = target) }
         }
     }
 

@@ -65,8 +65,10 @@ class QrParserTest {
     // ---------- 非慧生活798：必须拒绝 ----------
 
     @Test
-    fun pangguaiRejected() {
-        assertTrue(isWrongPlatform("https://h5.qiekj.com/skip?SN=867369079894938"))
+    fun pangguaiWaterAcceptedAsOwnPlatform() {
+        val r = QrParser.parse("https://h5.qiekj.com/skip?SN=867369079894938")
+        assertTrue(r is QrResult.PangguaiWater)
+        assertEquals("867369079894938", (r as QrResult.PangguaiWater).sn)
     }
 
     @Test

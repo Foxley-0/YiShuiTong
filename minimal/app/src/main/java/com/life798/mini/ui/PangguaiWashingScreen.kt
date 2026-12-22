@@ -8,7 +8,6 @@ import android.os.Build
 import android.widget.Toast
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -37,19 +36,18 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.life798.mini.core.AppLog
 import com.life798.mini.core.laundry.LaundryPhase
 import com.life798.mini.core.laundry.LaundrySession
+import com.life798.mini.core.laundry.LaundryUiLogic
+import com.life798.mini.core.laundry.washerDisplayName
 import com.life798.mini.core.laundry.MerchantContact
 import kotlinx.coroutines.delay
 import top.yukonga.miuix.kmp.basic.Button
@@ -58,14 +56,14 @@ import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.CardDefaults
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.IconButton
+import top.yukonga.miuix.kmp.basic.LinearProgressIndicator
 import top.yukonga.miuix.kmp.basic.SmallTopAppBar
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.extended.Back
-import top.yukonga.miuix.kmp.icon.extended.ChevronForward
 import top.yukonga.miuix.kmp.icon.extended.Close
 import top.yukonga.miuix.kmp.icon.extended.Copy
-import top.yukonga.miuix.kmp.icon.extended.Ok
+import top.yukonga.miuix.kmp.icon.basic.Check
 import top.yukonga.miuix.kmp.icon.extended.Phone
 import top.yukonga.miuix.kmp.icon.extended.Refresh
 import top.yukonga.miuix.kmp.icon.extended.Timer
@@ -183,64 +181,8 @@ private fun WashingContent(
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 16.dp)
     ) {
-        // 设备信息
-        Card(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(top = 8.dp),
-            colors = CardDefaults.defaultColors(color = cs.surfaceContainer)
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 20.dp, vertical = 16.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Icon(
-                    imageVector = MiuixIcons.Timer,
-                    contentDescription = null,
-                    tint = cs.primary,
-                    modifier = Modifier.size(26.dp)
-                )
-                Spacer(Modifier.width(14.dp))
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        text = session.deviceName.ifBlank { "洗衣设备" },
-                        fontSize = 19.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = cs.onSurface
-                    )
-                    if (session.shopName.isNotBlank()) {
-                        Text(
-                            text = session.shopName,
-                            fontSize = 12.sp,
-                            color = cs.onSurfaceVariantSummary
-                        )
-                    }
-                }
-                Row(
-                    modifier = Modifier.clickable { showContacts = true }
-                        .heightIn(min = 48.dp).padding(start = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Icon(MiuixIcons.Phone, contentDescription = null, tint = cs.primary, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(5.dp))
-                    Text("联系商家", color = cs.primary, fontSize = 14.sp)
-                }
-            }
-        }
-
-        // 进度环 + 中心倒计时
-        val total = if (expected != null) expected - session.startedAtMillis else 0L
-        val progress = if (total > 0) {
-            ((now - session.startedAtMillis).toFloat() / total).coerceIn(0f, 1f)
-        } else {
-            0f
-        }
-        val sweep = when {
-            ended -> 1f
-            else -> progress
-        }
+        // 状态卡：设备信息 + 状态摘要 + 紧凑横向进度条（替换原来的 210dp 大圆环）
+        val progress = LaundryUiLogic.progress(session, now)
 
         val centerMain: String
         val centerSub: String
@@ -272,54 +214,77 @@ private fun WashingContent(
             }
         }
 
-        Box(
+        Card(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(vertical = 22.dp),
-            contentAlignment = Alignment.Center
+                .padding(top = 8.dp),
+            colors = CardDefaults.defaultColors(color = cs.surfaceContainer)
         ) {
-            val trackColor = cs.surfaceContainer
-            val arcColor = if (ended || closed) cs.onSurfaceVariantSummary else cs.primary
-            Canvas(modifier = Modifier.size(210.dp)) {
-                val strokePx = 14.dp.toPx()
-                val side = size.minDimension - strokePx
-                val topLeft = Offset(strokePx / 2f, strokePx / 2f)
-                drawArc(
-                    color = trackColor,
-                    startAngle = -90f,
-                    sweepAngle = 360f,
-                    useCenter = false,
-                    topLeft = topLeft,
-                    size = Size(side, side),
-                    style = Stroke(width = strokePx, cap = StrokeCap.Round)
-                )
-                if (sweep > 0f) {
-                    drawArc(
-                        color = arcColor,
-                        startAngle = -90f,
-                        sweepAngle = 360f * sweep,
-                        useCenter = false,
-                        topLeft = topLeft,
-                        size = Size(side, side),
-                        style = Stroke(width = strokePx, cap = StrokeCap.Round)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 16.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = MiuixIcons.Timer,
+                        contentDescription = null,
+                        tint = cs.primary,
+                        modifier = Modifier.size(26.dp)
                     )
+                    Spacer(Modifier.width(14.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            text = washerDisplayName(session.deviceName),
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = cs.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (session.shopName.isNotBlank()) {
+                            Text(
+                                text = session.shopName,
+                                fontSize = 12.sp,
+                                color = cs.onSurfaceVariantSummary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
                 }
-            }
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+
+                Spacer(Modifier.height(14.dp))
                 Text(
                     text = centerMain,
-                    fontSize = if (ended || closed) 30.sp else 38.sp,
+                    fontSize = if (ended || closed) 24.sp else 30.sp,
                     fontWeight = FontWeight.SemiBold,
-                    color = cs.onSurface
+                    color = cs.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
-                Spacer(Modifier.height(6.dp))
+                Spacer(Modifier.height(4.dp))
                 Text(
                     text = centerSub,
                     fontSize = 12.sp,
-                    color = cs.onSurfaceVariantSummary
+                    color = cs.onSurfaceVariantSummary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(Modifier.height(12.dp))
+                LinearProgressIndicator(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(6.dp),
+                    progress = progress,
                 )
             }
         }
+
+        Spacer(Modifier.height(12.dp))
 
         // 明细
         Card(
@@ -430,59 +395,6 @@ private fun WashingContent(
 }
 
 @Composable
-private fun OrderHelpCard(onContact: () -> Unit) {
-    val cs = MiuixTheme.colorScheme
-    Card(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClickLabel = "联系商家", onClick = onContact),
-        colors = CardDefaults.defaultColors(color = cs.surfaceContainer)
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 20.dp, vertical = 14.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Icon(
-                imageVector = MiuixIcons.Phone,
-                contentDescription = null,
-                tint = cs.primary,
-                modifier = Modifier.size(20.dp)
-            )
-            Spacer(Modifier.width(12.dp))
-            Column(Modifier.weight(1f)) {
-                Text(
-                    text = "订单有问题？",
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = cs.onSurface
-                )
-                Spacer(Modifier.height(2.dp))
-                Text(
-                    text = "如设备故障、扣费异常或订单未正常结束，可联系商家处理。",
-                    fontSize = 12.sp,
-                    color = cs.onSurfaceVariantSummary
-                )
-            }
-            Spacer(Modifier.width(8.dp))
-            Text(
-                text = "联系商家",
-                fontSize = 13.sp,
-                fontWeight = FontWeight.Medium,
-                color = cs.primary
-            )
-            Icon(
-                imageVector = MiuixIcons.ChevronForward,
-                contentDescription = null,
-                tint = cs.primary,
-                modifier = Modifier.size(14.dp)
-            )
-        }
-    }
-}
-
-@Composable
 private fun OrderNumberRow(orderNo: String) {
     val cs = MiuixTheme.colorScheme
     val context = LocalContext.current
@@ -529,7 +441,7 @@ private fun OrderNumberRow(orderNo: String) {
                     val background = if (done) cs.primary.copy(alpha = 0.12f)
                     else cs.onSurface.copy(alpha = 0.055f)
                     Icon(
-                        imageVector = if (done) MiuixIcons.Ok else MiuixIcons.Copy,
+                        imageVector = if (done) MiuixIcons.Basic.Check else MiuixIcons.Copy,
                         contentDescription = if (done) "已复制" else "复制订单号",
                         tint = if (done) cs.primary else cs.onSurfaceVariantSummary,
                         modifier = Modifier.size(30.dp)

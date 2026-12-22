@@ -35,6 +35,11 @@ class UiPrefs(context: Context) {
         get() = sp.getBoolean(KEY_NOTIFY_BANNER_DISMISSED, false)
         set(value) = sp.edit().putBoolean(KEY_NOTIFY_BANNER_DISMISSED, value).apply()
 
+    /** 更新渠道：默认 Gitee（国内推荐），切换后检查与下载都跟随该渠道。 */
+    var updateChannel: UpdateChannel
+        get() = UpdateChannel.fromId(sp.getString(KEY_UPDATE_CHANNEL, null))
+        set(value) = sp.edit().putString(KEY_UPDATE_CHANNEL, value.id).apply()
+
     /** 某个平台的「未登录」提示条是否已被永久隐藏（按平台独立）。 */
     fun loginNoticeDismissed(platform: Platform): Boolean =
         sp.getBoolean(KEY_LOGIN_NOTICE_DISMISSED + platform.id, false)
@@ -50,6 +55,7 @@ class UiPrefs(context: Context) {
         private const val KEY_ACCENT = "accent_mode"
         private const val KEY_BOTTOM_BAR = "bottom_bar_style"
         private const val KEY_NOTIFY_BANNER_DISMISSED = "notify_banner_dismissed"
+        private const val KEY_UPDATE_CHANNEL = "update_channel"
         private const val KEY_LOGIN_NOTICE_DISMISSED = "login_notice_dismissed_"
     }
 }

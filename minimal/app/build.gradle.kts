@@ -26,11 +26,11 @@ android {
         applicationId = "com.life798.mini"
         minSdk = 26
         targetSdk = 35
-        // 2.6.0 —— 友盟统计/性能/推送、洗衣记录与下单手机号、隐私说明、启动动画与胖乖饮水修复。
-        // versionCode 39 接在 2.5.0(38) 之后，保证从任何旧包都能直接覆盖安装。
+        // 2.7.0 —— 更新渠道切换、重做启动页与扫码动画、洗衣记录详情页、统一图标与版式。
+        // versionCode 40 接在 2.6.0(39) 之后，保证从任何旧包都能直接覆盖安装。
         // 版本号只进不退：beta 用满 2.0.x 之后，正式版直接上 2.1.0。
-        versionCode = 39
-        versionName = "2.6.0"
+        versionCode = 40
+        versionName = "2.7.0"
 
         buildConfigField("String", "API_GATEWAY", "\"${secret("API_GATEWAY")}\"")
         buildConfigField("String", "APP_SIGN_SALT", "\"${secret("APP_SIGN_SALT")}\"")

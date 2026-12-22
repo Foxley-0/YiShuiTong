@@ -6,6 +6,7 @@ import com.life798.mini.core.DeviceSession
 import com.life798.mini.core.Platform
 import com.life798.mini.core.laundry.LaundryPhase
 import com.life798.mini.core.laundry.LaundrySession
+import com.life798.mini.core.laundry.washerDisplayName
 import com.life798.mini.ui.water.PgWaterState
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -114,7 +115,7 @@ class DeviceSource(
                         platform = Platform.PANGGUAI,
                         deviceId = s.nqt.ifBlank { s.deviceId },
                         kind = DeviceKind.WASHER,
-                        title = title(Platform.PANGGUAI, s.deviceName, s.deviceId),
+                        title = washerDisplayName(s.deviceName),
                         // 洗衣机没有「已用时长」的通用口径，用预计结束时间更有意义
                         startedAt = s.startedAtMillis,
                         endAt = s.expectedEndMillis,
@@ -131,11 +132,12 @@ class DeviceSource(
         platform: Platform,
         subtitleOf: (DeviceEntry) -> String?,
     ): List<DeviceCardItem> = map { e ->
+        val kind = inferKind(platform, e.id, e.name)
         DeviceCardItem(
             platform = platform,
             deviceId = e.id,
-            kind = inferKind(platform, e.id, e.name),
-            title = title(platform, e.displayName, e.id),
+            kind = kind,
+            title = title(platform, e.displayName, e.id, kind),
             subtitle = subtitleOf(e),
             at = e.at,
         )
@@ -179,6 +181,18 @@ class DeviceSource(
         val base = name.ifBlank { id }
         return if (base.startsWith("$short-")) base else "$short-$base"
     }
+
+    /**
+     * 按设备类型决定标题前缀：
+     * - 胖乖洗衣机（kind == WASHER）：统一 `胖乖洗衣-{原始设备名}`；
+     * - 胖乖饮水机 / 淋浴仍为 `胖乖-{设备名}`，798 设备规则不变。
+     */
+    private fun title(platform: Platform, name: String, id: String, kind: DeviceKind): String =
+        if (platform == Platform.PANGGUAI && kind == DeviceKind.WASHER) {
+            washerDisplayName(name)
+        } else {
+            title(platform, name, id)
+        }
 
     private companion object {
         /** 胖乖洗衣机的 NQT 是标准 UUID。 */

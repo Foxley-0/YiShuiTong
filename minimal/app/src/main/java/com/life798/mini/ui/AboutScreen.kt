@@ -1,6 +1,7 @@
 package com.life798.mini.ui
 
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
@@ -11,6 +12,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -32,6 +34,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.semantics.Role
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
@@ -44,6 +48,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.life798.mini.BuildConfig
+import com.life798.mini.core.UpdateChannel
 import com.life798.mini.R
 import com.life798.mini.ui.effect.BgEffectBackground
 import top.yukonga.miuix.kmp.basic.Card
@@ -56,6 +61,7 @@ import top.yukonga.miuix.kmp.basic.IconButton
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.extended.Back
+import top.yukonga.miuix.kmp.icon.basic.Check
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.rememberTopAppBarState
 import top.yukonga.miuix.kmp.blur.BlendColorEntry
@@ -87,6 +93,8 @@ fun AboutPage(
     state: UiState,
     onCheckUpdate: () -> Unit,
     onOpenReferences: () -> Unit,
+    updateChannel: UpdateChannel = UpdateChannel.GITEE,
+    onSelectUpdateChannel: (UpdateChannel) -> Unit = {},
     onBack: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
@@ -306,9 +314,122 @@ fun AboutPage(
                                 )
                             }
                             Spacer(Modifier.height(12.dp))
+                            // 更新设置：常驻面板，Gitee（默认，国内推荐）/ GitHub（可能需要代理）
+                            UpdateSettingsCard(
+                                selected = updateChannel,
+                                onSelect = onSelectUpdateChannel,
+                            )
+                            Spacer(Modifier.height(12.dp))
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+/**
+ * 更新设置面板。
+ *
+ * 始终可见、两个渠道都可选；切换后由 ViewModel 取消旧请求、清旧结果并立即按新渠道重查。
+ * Gitee 是默认项并标注「国内推荐使用」；GitHub 标注网络提示。
+ */
+@Composable
+private fun UpdateSettingsCard(
+    selected: UpdateChannel,
+    onSelect: (UpdateChannel) -> Unit,
+) {
+    val cs = MiuixTheme.colorScheme
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp)) {
+            Text(
+                text = "更新设置",
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = cs.onSurface,
+                modifier = Modifier.padding(horizontal = 18.dp),
+            )
+            Spacer(Modifier.height(2.dp))
+            Text(
+                text = "检查更新与下载安装包使用的来源",
+                fontSize = 12.sp,
+                color = cs.onSurfaceVariantSummary,
+                modifier = Modifier.padding(horizontal = 18.dp),
+            )
+            Spacer(Modifier.height(6.dp))
+            UpdateChannelRow(
+                title = "Gitee",
+                summary = "国内推荐使用",
+                selected = selected == UpdateChannel.GITEE,
+                onClick = { onSelect(UpdateChannel.GITEE) },
+            )
+            UpdateChannelRow(
+                title = "GitHub",
+                summary = "国内网络不稳定，可能需要代理",
+                selected = selected == UpdateChannel.GITHUB,
+                onClick = { onSelect(UpdateChannel.GITHUB) },
+            )
+        }
+    }
+}
+
+@Composable
+private fun UpdateChannelRow(
+    title: String,
+    summary: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    val cs = MiuixTheme.colorScheme
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 56.dp)
+            .selectable(
+                selected = selected,
+                role = Role.RadioButton,
+                onClick = onClick,
+            )
+            .padding(horizontal = 18.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Medium,
+                color = cs.onSurface,
+                maxLines = 1,
+            )
+            Spacer(Modifier.height(2.dp))
+            Text(
+                text = summary,
+                fontSize = 12.sp,
+                color = cs.onSurfaceVariantSummary,
+                maxLines = 2,
+            )
+        }
+        Spacer(Modifier.width(12.dp))
+        Box(
+            modifier = Modifier
+                .size(24.dp)
+                .clip(CircleShape)
+                .then(
+                    if (selected) {
+                        Modifier.background(cs.primary)
+                    } else {
+                        Modifier.border(1.8.dp, cs.onSurfaceVariantSummary.copy(alpha = 0.35f), CircleShape)
+                    }
+                ),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (selected) {
+                Icon(
+                    imageVector = MiuixIcons.Basic.Check,
+                    contentDescription = null,
+                    tint = cs.onPrimary,
+                    modifier = Modifier.size(14.dp),
+                )
             }
         }
     }

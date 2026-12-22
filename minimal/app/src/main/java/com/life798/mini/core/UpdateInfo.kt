@@ -1,9 +1,28 @@
 package com.life798.mini.core
 
 /**
+ * 更新源。默认 Gitee（国内直连更稳），GitHub 作为可选备用。
+ *
+ * 渠道同时决定「检查 release」和「下载 APK」走哪条路：
+ * - Gitee：`gitee.com/api/v5/repos/Foxley/YiShuiTong/releases/latest`，APK 直链直接打开，不走镜像；
+ * - GitHub：保留 `api.github.com/repos/Foxley-0/YiShuiTong/releases/latest` 与镜像探测。
+ *
+ * 切换渠道不做静默回退：用户选哪个就只走哪个，失败只在当前渠道提示。
+ */
+enum class UpdateChannel(val id: String) {
+    GITEE("gitee"),
+    GITHUB("github");
+
+    companion object {
+        fun fromId(id: String?): UpdateChannel =
+            entries.firstOrNull { it.id == id } ?: GITEE
+    }
+}
+
+/**
  * 一次「检查更新」的结果。
  *
- * 只留界面用得到的字段 —— GitHub 的 release 响应有几十个键，
+ * 只留界面用得到的字段 —— GitHub / Gitee 的 release 响应有几十个键，
  * 没必要整包塞进来。
  */
 data class UpdateInfo(
@@ -23,6 +42,8 @@ data class UpdateInfo(
      * 老版本 release 的正文是固定模板（功能清单），解析不出条目时弹窗会隐藏说明框。
      */
     val body: String = "",
+    /** 这次结果来自哪个渠道：下载/打开页面必须沿用同一渠道，不跨渠道复用。 */
+    val channel: UpdateChannel = UpdateChannel.GITEE,
 )
 
 /**

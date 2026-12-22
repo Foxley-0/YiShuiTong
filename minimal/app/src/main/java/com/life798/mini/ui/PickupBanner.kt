@@ -25,6 +25,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.life798.mini.core.laundry.LaundryPhase
 import com.life798.mini.core.laundry.LaundrySession
+import com.life798.mini.core.laundry.washerDisplayName
 import com.life798.mini.ui.devicecard.DeviceIcons
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -32,7 +33,7 @@ import java.util.Locale
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.icon.MiuixIcons
-import top.yukonga.miuix.kmp.icon.extended.Ok
+import top.yukonga.miuix.kmp.icon.basic.Check
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 /**
@@ -133,7 +134,7 @@ internal fun PickupBanner(
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
-                    imageVector = MiuixIcons.Ok,
+                    imageVector = MiuixIcons.Basic.Check,
                     contentDescription = null,
                     tint = Color.White,
                     modifier = Modifier.size(10.dp)
@@ -155,9 +156,9 @@ internal fun PickupBanner(
             Spacer(Modifier.height(2.dp))
             Text(
                 text = if (multi) {
-                    "最近 $time · ${latest.deviceName.ifBlank { "胖乖洗衣机" }}"
+                    "最近 $time · ${washerDisplayName(latest.deviceName)}"
                 } else {
-                    "${latest.deviceName.ifBlank { "胖乖洗衣机" }} · $time 完成"
+                    "${washerDisplayName(latest.deviceName)} · $time 完成"
                 },
                 color = subColor,
                 fontSize = 11.5.sp,
