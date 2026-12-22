@@ -185,40 +185,12 @@ jobs:
           draft: false
           prerelease: false
 
-      # ---------- 以下同步到 Gitee（仓库 Secrets 里配置 GITEE_TOKEN） ----------
-
-      # 把本次推送的分支或标签镜像到 Gitee，Gitee 只存代码和发行版，不跑构建。
-      - name: Mirror ref to Gitee
-        if: github.event_name == 'push'
-        working-directory: .
-        env:
-          GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
-        run: |
-          if [ -z "$GITEE_TOKEN" ]; then
-            echo "::warning::未配置 Secret GITEE_TOKEN，跳过 Gitee 同步"
-            exit 0
-          fi
-          git remote add gitee "https://Foxley:${GITEE_TOKEN}@gitee.com/Foxley/YiShuiTong.git"
-          case "$GITHUB_REF" in
-            refs/tags/*)
-              git push gitee "HEAD:refs/tags/${GITHUB_REF_NAME}"
-              ;;
-            *)
-              git push gitee "HEAD:refs/heads/${GITHUB_REF_NAME}"
-              ;;
-          esac
-
-      # 用 Gitee API v5 创建/更新发行版并上传 APK；同名附件先删后传，可重复执行。
-      - name: Sync Release to Gitee
-        if: startsWith(github.ref, 'refs/tags/v')
-        working-directory: .
-        env:
-          GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
-          GITEE_OWNER: Foxley
-          GITEE_REPO: YiShuiTong
-        run: |
-          python3 scripts/sync_gitee_release.py \
-            --tag "$GITHUB_REF_NAME" \
-            --name "一水通 $GITHUB_REF_NAME" \
-            --notes RELEASE_NOTES.md \
-            --files minimal/out/*.apk
+      # ---------- Gitee 同步不放在这里 ----------
+      #
+      # GitHub Actions 的 runner 在海外，跨境直连 Gitee 极不稳定：
+      #   - 本仓库 v2.7.0 发版时 `git push gitee` 直接
+      #     "Connection timed out after 300038 milliseconds"；
+      #   - 社区实测（2026）跨境上传 8MB 附件需要 10 分钟以上甚至 0 字节卡死，
+      #     而单次请求超时只有 300 秒，大 APK 上传基本不可能成功。
+      # 所以 CI 只负责 GitHub 构建与 Release；Gitee 的代码镜像 + 发行版同步
+      # 改在本地（国内网络）执行：python scripts/sync_to_gitee.py --tag vX.Y.Z
