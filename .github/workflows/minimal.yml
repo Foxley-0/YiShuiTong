@@ -6,15 +6,24 @@ on:
     paths:
       - 'minimal/**'
       - '.github/workflows/minimal.yml'
+      - '.github/scripts/**'
     tags:
       - 'v*'
   pull_request:
     paths:
       - 'minimal/**'
+      - '.github/workflows/minimal.yml'
+      - '.github/scripts/**'
+      - 'RELEASE_NOTES.md'
   workflow_dispatch:
 
 permissions:
   contents: write
+
+# 同一分支连续推送时取消旧构建；tag 发版不取消，避免发版到一半被打断。
+concurrency:
+  group: minimal-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
 
 jobs:
   build:
@@ -34,14 +43,12 @@ jobs:
           java-version: '21'
 
       # 缓存 ~/.gradle 与 wrapper 分发包。
-      # 没有这步时，每次 run 都要重新下载 140MB 的 gradle-9.5.0-bin.zip
-      # 和全部 Maven 依赖，日志停在 "Downloading https://services.gradle.org/..."
-      # 很久，看起来像卡住，其实是纯下载。
+      # 不写 cache-read-only：默认分支（main）可写缓存，其他分支/PR 只读复用，
+      # 避免每次 PR 构建都回写缓存（白花十几秒还可能冲散主缓存）。
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
           build-root-directory: minimal
-          cache-read-only: false
 
       - name: Prepare Android SDK
         run: |
@@ -50,21 +57,16 @@ jobs:
           SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
           echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
           echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
-          echo "SDK 目录: $SDK"
-          ls "$SDK" || true
 
           SM=""
           for c in "$SDK/cmdline-tools/latest/bin/sdkmanager" "$SDK/cmdline-tools/bin/sdkmanager" "$SDK/tools/bin/sdkmanager"; do
             if [ -x "$c" ]; then SM="$c"; break; fi
           done
-          echo "sdkmanager: ${SM:-未找到}"
 
           if [ -n "$SM" ]; then
             yes | "$SM" --licenses >/dev/null 2>&1 || true
             "$SM" "platforms;android-37" "build-tools;35.0.0" 2>&1 | tail -5 || true
           fi
-          echo "已安装 platforms:"
-          ls "$SDK/platforms" || true
 
       - name: Make gradlew executable
         run: chmod +x gradlew
@@ -108,22 +110,7 @@ jobs:
             exit 1
           fi
 
-      - name: Build debug APK
-        env:
-          ANDROID_KEYSTORE_PATH: ${{ github.workspace }}/minimal/release.keystore
-          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
-          ANDROID_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
-          ANDROID_KEY_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
-          UMENG_PUSH_MESSAGE_SECRET: ${{ secrets.UMENG_PUSH_MESSAGE_SECRET }}
-        run: ./gradlew :app:assembleDebug --no-daemon --stacktrace
-
-      - name: Upload debug APK
-        uses: actions/upload-artifact@v4
-        with:
-          name: life798-mini-debug
-          path: minimal/app/build/outputs/apk/debug/*.apk
-          if-no-files-found: error
-
+      # 只打 release 正式包：CI 不再编译 debug 包（发版附件和 App 内更新只用正式包）。
       - name: Build release APK
         env:
           ANDROID_KEYSTORE_PATH: ${{ github.workspace }}/minimal/release.keystore
@@ -131,16 +118,16 @@ jobs:
           ANDROID_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           UMENG_PUSH_MESSAGE_SECRET: ${{ secrets.UMENG_PUSH_MESSAGE_SECRET }}
-        # 之前这里是 continue-on-error: true，结果 v1.2.0 的 release 构建
-        # 因为 about_avatar.png 其实是 JPEG 而失败，被静默吞掉，
-        # 发布出去的只有 debug 包。改成失败即中断，问题立刻可见。
         run: ./gradlew :app:assembleRelease --no-daemon --stacktrace
 
+      # 非发版构建保留一份产物方便排查；发版构建的 APK 直接进 GitHub Release，不再重复传 artifact。
       - name: Upload release APK
+        if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
         uses: actions/upload-artifact@v4
         with:
           name: life798-mini-release
           path: minimal/app/build/outputs/apk/release/*.apk
+          retention-days: 5
           if-no-files-found: error
 
       # ---------- 以下仅在推送 v* 标签时执行 ----------
@@ -149,7 +136,6 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v')
         run: |
           mkdir -p out
-          cp app/build/outputs/apk/debug/app-debug.apk "out/yishuitong-${GITHUB_REF_NAME}.apk"
           if [ ! -f app/build/outputs/apk/release/app-release.apk ]; then
             echo "::error::release APK 没生成，检查上一步 assembleRelease 的日志"
             exit 1
@@ -184,6 +170,29 @@ jobs:
             minimal/out/*.apk
           draft: false
           prerelease: false
+
+  # 发版成功后把「版本号 + 更新说明」推到 QQ 群（官方 QQBot OpenAPI，纯出站 HTTPS）。
+  # 独立 job：build 失败不会走到这里；播报失败也不会把已成功的 Release 标红；
+  # 重跑失败任务时只重跑本 job（约 10 秒），不会重新编译 APK。
+  # 不监听 release 事件：softprops/action-gh-release 用内置 GITHUB_TOKEN 建的 Release 不会触发新 workflow。
+  notify-qq:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v') && needs.build.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: 推送版本号与更新说明到 QQ 群
+        env:
+          QQ_APP_ID: ${{ secrets.QQ_APP_ID }}
+          QQ_CLIENT_SECRET: ${{ secrets.QQ_CLIENT_SECRET }}
+          QQ_TARGET_OPENID: ${{ secrets.QQ_TARGET_OPENID }}
+          RELEASE_TAG: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
+        run: node .github/scripts/notify-qq.mjs
 
       # ---------- Gitee 同步不放在这里 ----------
       #
