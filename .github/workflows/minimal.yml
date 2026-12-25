@@ -9,6 +9,7 @@ on:
       - '.github/scripts/**'
     tags:
       - 'v*'
+      - 'qq-test-*'   # 测试播报专用 tag：跳过编译，只发一条测试消息到 QQ 群（测完可删 tag）
   pull_request:
     paths:
       - 'minimal/**'
@@ -34,8 +35,8 @@ concurrency:
 jobs:
   build:
     name: 构建 Release APK（一水通）
-    # 手动触发且只测 QQ 播报时跳过编译，让测试播报几秒内完成
-    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.test_notify == true) }}
+    # 只测 QQ 播报时跳过编译（workflow_dispatch 勾选 test_notify，或推 qq-test-* tag）
+    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.test_notify == true) && !startsWith(github.ref, 'refs/tags/qq-test-') }}
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -209,8 +210,8 @@ jobs:
   notify-qq:
     name: QQ 群发版播报
     needs: build
-    # 正式发版：tag 触发且 build 成功；手动测试：workflow_dispatch 勾选 test_notify（此时 build 被跳过，直接发测试播报）
-    if: ${{ always() && ((github.event_name == 'workflow_dispatch' && inputs.test_notify == true) || (needs.build.result == 'success' && startsWith(github.ref, 'refs/tags/v'))) }}
+    # 正式发版：v* tag 且 build 成功；测试播报：workflow_dispatch 勾选 test_notify，或推 qq-test-* tag（跳过 build，直接发测试播报）
+    if: ${{ always() && ((github.event_name == 'workflow_dispatch' && inputs.test_notify == true) || startsWith(github.ref, 'refs/tags/qq-test-') || (needs.build.result == 'success' && startsWith(github.ref, 'refs/tags/v'))) }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -225,7 +226,7 @@ jobs:
           QQ_TARGET_OPENID: ${{ secrets.QQ_TARGET_OPENID }}
           RELEASE_TAG: ${{ github.ref_name }}
           REPO: ${{ github.repository }}
-          NOTIFY_TEST: ${{ github.event_name == 'workflow_dispatch' && inputs.test_notify == true }}
+          NOTIFY_TEST: ${{ (github.event_name == 'workflow_dispatch' && inputs.test_notify == true) || startsWith(github.ref, 'refs/tags/qq-test-') }}
         run: node .github/scripts/notify-qq.mjs
 
       # ---------- Gitee 同步不放在这里 ----------
