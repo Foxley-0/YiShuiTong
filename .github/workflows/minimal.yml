@@ -80,6 +80,16 @@ jobs:
       - name: Make gradlew executable
         run: chmod +x gradlew
 
+      # 读取 App 版本号（minimal/app/build.gradle.kts 的 versionName），用于产物命名。
+      - name: Read app version
+        id: version
+        working-directory: .
+        run: |
+          VERSION="$(sed -n 's/^[[:space:]]*versionName = "\(.*\)"/\1/p' minimal/app/build.gradle.kts | head -n 1)"
+          test -n "$VERSION"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "当前 App 版本：v$VERSION"
+
       # 发版正文按惯例校验：## v<版本> + ✨新增 / ⚡优化 / 🐛修复 / 🗑移除。
       # 规则在 scripts/check_release_notes.py 里，本地自查用同一条命令。
       # 每次 CI 都校验（不再只在 tag 时查），更新说明不合规直接中断，不白跑编译。
@@ -129,13 +139,25 @@ jobs:
           UMENG_PUSH_MESSAGE_SECRET: ${{ secrets.UMENG_PUSH_MESSAGE_SECRET }}
         run: ./gradlew :app:assembleRelease --no-daemon --stacktrace
 
-      # 非发版构建保留一份产物方便排查；发版构建的 APK 直接进 GitHub Release，不再重复传 artifact。
+      # 非发版构建保留一份带版本号的产物方便排查（如 一水通-v2.7.0-release）；
+      # 发版构建的 APK 直接进 GitHub Release，不再重复传 artifact。
+      - name: Stage release APK (non-tag)
+        if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+        run: |
+          mkdir -p out
+          if [ ! -f app/build/outputs/apk/release/app-release.apk ]; then
+            echo "::error::release APK 没生成，检查上一步 assembleRelease 的日志"
+            exit 1
+          fi
+          cp app/build/outputs/apk/release/app-release.apk "out/一水通-v${{ steps.version.outputs.version }}-release.apk"
+          ls -la out/
+
       - name: Upload release APK
         if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
         uses: actions/upload-artifact@v4
         with:
-          name: 一水通-release
-          path: minimal/app/build/outputs/apk/release/*.apk
+          name: 一水通-v${{ steps.version.outputs.version }}-release
+          path: minimal/out/一水通-v${{ steps.version.outputs.version }}-release.apk
           retention-days: 5
           if-no-files-found: error
 
@@ -149,7 +171,7 @@ jobs:
             echo "::error::release APK 没生成，检查上一步 assembleRelease 的日志"
             exit 1
           fi
-          cp app/build/outputs/apk/release/app-release.apk "out/yishuitong-${GITHUB_REF_NAME}-release.apk"
+          cp app/build/outputs/apk/release/app-release.apk "out/一水通-${GITHUB_REF_NAME}-release.apk"
           ls -la out/
 
       # 发布正文来自仓库根的 RELEASE_NOTES.md —— 每次发版前改它，
