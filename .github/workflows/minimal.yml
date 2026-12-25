@@ -1,4 +1,4 @@
-name: Build Minimal APK
+name: 一水通 CI
 
 on:
   push:
@@ -16,6 +16,12 @@ on:
       - '.github/scripts/**'
       - 'RELEASE_NOTES.md'
   workflow_dispatch:
+    inputs:
+      test_notify:
+        description: "只测试 QQ 群播报（不发 Release，用当前版本号 + RELEASE_NOTES.md 发一条测试播报）"
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -27,6 +33,7 @@ concurrency:
 
 jobs:
   build:
+    name: 构建 Release APK（一水通）
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -73,8 +80,8 @@ jobs:
 
       # 发版正文按惯例校验：## v<版本> + ✨新增 / ⚡优化 / 🐛修复 / 🗑移除。
       # 规则在 scripts/check_release_notes.py 里，本地自查用同一条命令。
+      # 每次 CI 都校验（不再只在 tag 时查），更新说明不合规直接中断，不白跑编译。
       - name: Check release notes
-        if: startsWith(github.ref, 'refs/tags/v')
         working-directory: .
         run: python3 scripts/check_release_notes.py RELEASE_NOTES.md
 
@@ -125,7 +132,7 @@ jobs:
         if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
         uses: actions/upload-artifact@v4
         with:
-          name: life798-mini-release
+          name: 一水通-release
           path: minimal/app/build/outputs/apk/release/*.apk
           retention-days: 5
           if-no-files-found: error
@@ -176,8 +183,9 @@ jobs:
   # 重跑失败任务时只重跑本 job（约 10 秒），不会重新编译 APK。
   # 不监听 release 事件：softprops/action-gh-release 用内置 GITHUB_TOKEN 建的 Release 不会触发新 workflow。
   notify-qq:
+    name: QQ 群发版播报
     needs: build
-    if: startsWith(github.ref, 'refs/tags/v') && needs.build.result == 'success'
+    if: needs.build.result == 'success' && (startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.test_notify == true))
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -192,6 +200,7 @@ jobs:
           QQ_TARGET_OPENID: ${{ secrets.QQ_TARGET_OPENID }}
           RELEASE_TAG: ${{ github.ref_name }}
           REPO: ${{ github.repository }}
+          NOTIFY_TEST: ${{ github.event_name == 'workflow_dispatch' && inputs.test_notify == true }}
         run: node .github/scripts/notify-qq.mjs
 
       # ---------- Gitee 同步不放在这里 ----------

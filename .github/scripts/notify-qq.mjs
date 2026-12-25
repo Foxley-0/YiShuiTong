@@ -54,10 +54,25 @@ export function truncate(text, max = 1600) {
   return s.length > max ? `${s.slice(0, max - 14)}\n…（内容过长已截断）` : s;
 }
 
-export function buildMessage({ repo = REPO, tag = TAG, notes = "" } = {}) {
-  const releaseUrl = `https://github.com/${repo}/releases/tag/${tag}`;
+/** 确定要播报的版本号：tag 触发直接用 tag；手动测试（分支上触发）则从 build.gradle.kts 读 versionName 拼 v 前缀。 */
+export function resolveTag(rawTag = TAG, cwd = process.cwd()) {
+  const t = String(rawTag ?? "").trim();
+  if (/^v\d+(?:\.\d+)*/i.test(t)) return t;
+  const gradle = path.join(cwd, "minimal", "app", "build.gradle.kts");
+  if (fs.existsSync(gradle)) {
+    const m = fs.readFileSync(gradle, "utf8").match(/versionName\s*=\s*"([^"]+)"/);
+    if (m) return `v${m[1]}`;
+  }
+  throw new Error("无法确定版本号：RELEASE_TAG 不是 v*，且未能在 minimal/app/build.gradle.kts 中读到 versionName");
+}
+
+export function buildMessage({ repo = REPO, tag = "", notes = "", testMode = false } = {}) {
+  const versionTag = tag || resolveTag();
+  const releaseUrl = `https://github.com/${repo}/releases/tag/${versionTag}`;
   const body = stripNotesTail(notes);
-  const lines = ["【一水通 新版本发布】", `版本号：${tag}`, ""];
+  const lines = [testMode ? "【一水通 新版本发布（测试）】" : "【一水通 新版本发布】", `版本号：${versionTag}`];
+  if (testMode) lines.push("（测试播报，未发布新版本）");
+  lines.push("");
   if (body) lines.push(body, "");
   lines.push(`GitHub 发布页（国内访问可能较慢）：${releaseUrl}`);
   lines.push(GROUP_NOTE);
@@ -149,17 +164,20 @@ export async function main() {
   if (!APP_ID) missing.push("QQ_APP_ID");
   if (!CLIENT_SECRET) missing.push("QQ_CLIENT_SECRET");
   if (!GROUP_OPENID) missing.push("QQ_TARGET_OPENID");
-  if (!TAG) missing.push("RELEASE_TAG");
   if (missing.length) {
     throw new Error(`缺少配置：${missing.join("、")}（QQ_* 三项填在仓库 Secrets 里）`);
   }
+
+  const testMode = process.env.NOTIFY_TEST === "true" || process.env.NOTIFY_TEST === "1";
+  const tag = resolveTag();
 
   const notesPath = path.resolve(process.cwd(), process.env.NOTES_FILE || "RELEASE_NOTES.md");
   let notes = "";
   if (fs.existsSync(notesPath)) notes = fs.readFileSync(notesPath, "utf8");
   else console.log(`[notify-qq] 未找到 ${notesPath}，播报将只含版本号与群说明`);
 
-  const message = buildMessage({ notes });
+  const message = buildMessage({ notes, tag, testMode });
+  console.log(`[notify-qq] 目标版本：${tag}${testMode ? "（测试播报，未发布新版本）" : ""}`);
   console.log("[notify-qq] 待发内容预览：\n" + message.slice(0, 400) + (message.length > 400 ? "\n…" : ""));
 
   const tokenRef = { token: "" };
