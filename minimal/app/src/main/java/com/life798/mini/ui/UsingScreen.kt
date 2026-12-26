@@ -2,7 +2,6 @@ package com.life798.mini.ui
 
 import com.life798.mini.ui.water.WaterUi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -10,6 +9,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -18,6 +18,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -32,6 +33,7 @@ import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.extended.Back
 import top.yukonga.miuix.kmp.theme.MiuixTheme
+import com.life798.mini.ui.motion.pressMotion
 import java.time.LocalDate
 
 /**
@@ -78,14 +80,7 @@ fun UsingScreen(
             }
         )
 
-        Column(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth()
-                .padding(horizontal = 24.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center
-        ) {
+        WaterDeviceContent(view, spacing = 20.dp, modifier = Modifier.weight(1f)) {
             Text(
                 text = name,
                 fontSize = 26.sp,
@@ -104,38 +99,30 @@ fun UsingScreen(
 
             Spacer(Modifier.height(22.dp))
 
-            if (closed) {
-                Text(
-                    text = "本次用水已结束",
-                    fontSize = 15.sp,
-                    color = MiuixTheme.colorScheme.onSurfaceSecondary
-                )
-            } else {
-                RunningBadge(stopping = stopping)
-                view.startedAt?.let {
-                    Spacer(Modifier.height(10.dp))
-                    Text(
-                        text = startedLabel(it),
-                        fontSize = 13.sp,
-                        color = MiuixTheme.colorScheme.onSurfaceSecondary
-                    )
-                }
-            }
-
-            // 关闭失败之类的原因必须看得见，否则用户只会反复点按钮
-            view.message?.let { msg ->
-                Spacer(Modifier.height(20.dp))
-                Text(
-                    text = msg,
-                    fontSize = 13.sp,
-                    lineHeight = 19.sp,
-                    textAlign = TextAlign.Center,
-                    color = if (view.messageIsError) {
-                        MiuixTheme.colorScheme.error
+            val statusHeight = with(LocalDensity.current) { 24.sp.toDp() + 22.sp.toDp() + 10.dp }
+            DeviceStatusContent(
+                state = Triple(closed, stopping, view.startedAt),
+                modifier = Modifier.fillMaxWidth().heightIn(min = statusHeight)
+            ) { (isClosed, isStopping, startedAt) ->
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    if (isClosed) {
+                        Text(
+                            text = "本次用水已结束",
+                            fontSize = 15.sp,
+                            color = MiuixTheme.colorScheme.onSurfaceSecondary
+                        )
                     } else {
-                        MiuixTheme.colorScheme.primary
+                        RunningBadge(stopping = isStopping)
+                        startedAt?.let {
+                            Spacer(Modifier.height(10.dp))
+                            Text(
+                                text = startedLabel(it),
+                                fontSize = 13.sp,
+                                color = MiuixTheme.colorScheme.onSurfaceSecondary
+                            )
+                        }
                     }
-                )
+                }
             }
         }
 
@@ -151,6 +138,7 @@ fun UsingScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(56.dp)
+                        .pressMotion(0.96f)
                 ) {
                     Text("完 成", fontSize = 17.sp)
                 }
@@ -167,6 +155,7 @@ fun UsingScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(56.dp)
+                        .pressMotion(0.96f, enabled = !stopping)
                 ) {
                     if (stopping) {
                         CircularProgressIndicator(modifier = Modifier.size(20.dp))
@@ -185,6 +174,7 @@ fun UsingScreen(
                     else -> "关闭后水会立即停止，用量稍后在「用量」页可见。"
                 },
                 fontSize = 12.sp,
+                minLines = 2,
                 color = MiuixTheme.colorScheme.onSurfaceSecondary,
                 textAlign = TextAlign.Center,
                 modifier = Modifier.fillMaxWidth()

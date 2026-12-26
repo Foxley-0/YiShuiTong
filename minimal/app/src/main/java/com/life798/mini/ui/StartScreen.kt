@@ -1,7 +1,6 @@
 package com.life798.mini.ui
 
 import com.life798.mini.ui.water.WaterUi
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -27,6 +26,7 @@ import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.extended.Back
 import top.yukonga.miuix.kmp.theme.MiuixTheme
+import com.life798.mini.ui.motion.pressMotion
 
 /**
  * 启动页（二级页）。
@@ -67,45 +67,26 @@ fun StartScreen(
             }
         )
 
-        Column(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth()
-                .padding(horizontal = 24.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center
-        ) {
+        WaterDeviceContent(view, spacing = 22.dp, modifier = Modifier.weight(1f)) {
             // 设备名是用户唯一能确认「扫对了没」的信息，给足字号
-            Text(
-                text = name,
-                fontSize = 26.sp,
-                lineHeight = 34.sp,
-                textAlign = TextAlign.Center,
-                color = MiuixTheme.colorScheme.onSurface
-            )
-            Spacer(Modifier.height(10.dp))
-            Text(
-                text = view.deviceCode.ifBlank { "—" },
-                fontSize = 13.sp,
-                fontFamily = FontFamily.Monospace,
-                textAlign = TextAlign.Center,
-                color = MiuixTheme.colorScheme.onSurfaceSecondary
-            )
-
-            // 操作结果必须可见：之前点了「启动」界面毫无变化，用户只能连点
-            view.message?.let { msg ->
-                Spacer(Modifier.height(22.dp))
-                Text(
-                    text = msg,
-                    fontSize = 13.sp,
-                    lineHeight = 19.sp,
-                    textAlign = TextAlign.Center,
-                    color = if (view.messageIsError) {
-                        MiuixTheme.colorScheme.error
-                    } else {
-                        MiuixTheme.colorScheme.primary
-                    }
-                )
+            DeviceStatusContent(name to view.deviceCode.ifBlank { "—" }) { (deviceName, deviceCode) ->
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(
+                        text = deviceName,
+                        fontSize = 26.sp,
+                        lineHeight = 34.sp,
+                        textAlign = TextAlign.Center,
+                        color = MiuixTheme.colorScheme.onSurface
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        text = deviceCode,
+                        fontSize = 13.sp,
+                        fontFamily = FontFamily.Monospace,
+                        textAlign = TextAlign.Center,
+                        color = MiuixTheme.colorScheme.onSurfaceSecondary
+                    )
+                }
             }
         }
 
@@ -121,11 +102,11 @@ fun StartScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(56.dp)
+                    .pressMotion(0.96f, enabled = !view.busy && view.deviceCode.isNotBlank())
             ) {
-                if (view.busy) {
-                    CircularProgressIndicator(modifier = Modifier.size(20.dp))
-                } else {
-                    Text("启 动", fontSize = 17.sp)
+                DeviceStatusContent(view.busy) { busy ->
+                    if (busy) CircularProgressIndicator(modifier = Modifier.size(20.dp))
+                    else Text("启 动", fontSize = 17.sp)
                 }
             }
 

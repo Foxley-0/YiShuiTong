@@ -34,10 +34,15 @@ import com.life798.mini.core.PgBillSync
 import com.life798.mini.core.RawSession
 import com.life798.mini.core.SessionState
 import com.life798.mini.core.SessionWatchService
+import com.life798.mini.core.settlementOwner
 import com.life798.mini.core.StartupGate
 import com.life798.mini.core.StartupDestination
 import com.life798.mini.core.UpdateChannel
+import com.life798.mini.core.UpdateHostEvent
 import com.life798.mini.core.UpdateInfo
+import com.life798.mini.core.UpdateMessages
+import com.life798.mini.core.UpdateStage
+import com.life798.mini.core.isBusy
 import com.life798.mini.core.UiPrefs
 import com.life798.mini.core.auth.Hui798Auth
 import com.life798.mini.core.auth.PangguaiAuth
@@ -51,12 +56,18 @@ import com.life798.mini.net.PgWasherLaunch
 import com.life798.mini.net.PgAlipayLaunch
 import com.life798.mini.net.PgSku
 import com.life798.mini.net.PgWasherReady
+import com.life798.mini.net.ApkDownloadException
+import com.life798.mini.net.ApkDownloader
+import com.life798.mini.net.ApkVerifyResult
+import com.life798.mini.net.ApkVerifier
 import com.life798.mini.net.UpdateApi
 import com.life798.mini.net.UpdateEndpoints
+import com.life798.mini.net.updateApkFileName
 import com.life798.mini.net.WaterApi
 import com.life798.mini.scan.QrParser
 import com.life798.mini.scan.QrResult
 import com.life798.mini.scan.WxQrEngine
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -67,9 +78,11 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.util.concurrent.Executors
 import kotlin.coroutines.resume
 import kotlin.random.Random
@@ -190,12 +203,12 @@ data class UiState(
     val updateUpToDate: Boolean = false,
     /** 用户点了「以后再说」，本次进程不再弹。 */
     val updateDismissed: Boolean = false,
-    /** 正在探测下载线路，按钮显示「准备中…」。 */
-    val updatePreparing: Boolean = false,
     /** 当前选中的更新渠道：检查与下载都跟随它，默认 Gitee。 */
     val updateChannel: UpdateChannel = UpdateChannel.GITEE,
-    /** 探测好的下载地址，界面拿到就打开浏览器并清空。 */
-    val updateDownloadUrl: String? = null,
+    /** 应用内下载 / 校验 / 授权 / 安装状态机。 */
+    val updateStage: UpdateStage = UpdateStage.Idle,
+    /** 一次性通知宿主 Activity 跳转授权设置页或拉起系统安装器的事件。 */
+    val updateHostEvent: UpdateHostEvent? = null,
     /** 胖乖洗衣机扫码卡片；null 表示当前没有待启动的胖乖设备。 */
     val pangguaiWasher: PgWasherUi? = null,
     /** 胖乖洗衣运行态（可多台），与 798 的 [session] 完全独立。 */
@@ -347,7 +360,8 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
             val deviceId = intent.getStringExtra(SessionWatchService.EXTRA_DEVICE_ID).orEmpty()
             val cur = _ui.value
             val session = cur.session ?: return
-            if (deviceId.isNotBlank() && session.deviceId != deviceId) return
+            val startedAt = intent.getLongExtra(SessionWatchService.EXTRA_STARTED_AT, 0L)
+            if (session.deviceId != deviceId || session.startedAt != startedAt) return
             AppLog.i("Device", "后台检测到设备已关闭 did=${session.deviceId}")
             _ui.value = cur.copy(session = null, closed = true)
         }
@@ -396,6 +410,12 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
     private val updateApi = UpdateApi()
     private var updateJob: Job? = null
     private var updateDownloadJob: Job? = null
+    private val apkDownloader = ApkDownloader()
+    private var updateEventSeq: Long = 0L
+    private var isHostForeground: Boolean = false
+    private var verifiedApkPath: String? = null
+    private var pendingAutoLaunchOnForeground: Boolean = false
+    private var autoSettingsOnForeground: Boolean = false
 
     /** 冷启动 token 校验放在独立守护线程池里执行：网络阻塞时门禁也能按 5 秒硬超时返回。 */
     private val verifyExecutor = Executors.newCachedThreadPool { r ->
@@ -702,8 +722,7 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             sessionPrefs.clear(platform)
             if (platform == Platform.HUI798) {
-                // 会话记录也要清：换账号登录后不能把上一账号的水认领过来
-                sessionStore.clear()
+                sessionStore.clear(includePending = true)
             } else {
                 // 胖乖同理：停轮询并清掉洗衣记录，否则首页会留一张点不动的洗衣卡
                 laundryController.clear()
@@ -939,6 +958,11 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
                 // 这里只作 when 穷尽兜底，正常不会走到。
                 AppLog.w("Scan", "胖乖用水设备码误入 798 处理 sn=${r.sn}")
                 rejectOnce(r.sn, "请重新扫描用水设备")
+                false
+            }
+
+            is QrResult.Hellobike -> {
+                AppLog.i("Scan", "哈啰车辆码由独立骑行页面接管 host=${r.host}")
                 false
             }
 
@@ -1442,12 +1466,12 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
                         val status = api.devStatus(s.token, s.deviceId)
                         val time = if (status is ApiResult.Ok) status.data.sessionTime else null
                         if (time != null) {
-                            session = session.copy(sessionTime = time)
-                            sessionStore.save(session)
+                            session = sessionStore.updateActive(session) { it.copy(sessionTime = time) }
+                                ?: break
                             AppLog.i("Device", "会话身份证 #$attempt time=$time")
                             // 期间用户可能已经关水，那就别再往回写
                             val cur = _ui.value
-                            if (cur.session?.deviceId == session.deviceId) {
+                            if (cur.session?.sameUse(session) == true) {
                                 _ui.value = cur.copy(session = session)
                             }
                             break
@@ -1471,8 +1495,7 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
     /**
      * 关闭设备。
      *
-     * 只负责把出水停掉、把会话记录清掉。用量和金额不在这里算 ——
-     * 账由服务端结算后从账单接口取（见 [syncBills]），所以关闭后等一会儿再同步一次。
+     * 服务端确认停水后先落盘待结算记录，再唤起服务查账。
      */
     fun stopDevice() {
         val s = _ui.value
@@ -1483,7 +1506,10 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
             _ui.value = _ui.value.copy(stopping = true, message = null)
             when (val r = api.devEnd(s.token, session.deviceId)) {
                 is ApiResult.Ok -> {
-                    AppLog.i("Device", "关闭成功 did=${session.deviceId}")
+                    val queued = sessionStore.moveToPending(
+                        session, s.account(Platform.HUI798).settlementOwner, System.currentTimeMillis()
+                    )
+                    AppLog.i("Device", "关闭成功 did=${session.deviceId} pending=$queued")
                     _ui.value = _ui.value.copy(
                         stopping = false,
                         session = null,
@@ -1491,9 +1517,7 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
                         message = null,
                         messageIsError = false
                     )
-                    // 记录不在这里清：交给看护服务，它要拿这条记录去轮询本次账单，
-                    // 清早了就没有结束态的「用量 + 费用」了。
-                    SessionWatchService.finish(app)
+                    SessionWatchService.start(app)
                     // 服务端结算实测要 6 秒左右，账本由服务刷；
                     // 用户切到「用量」页时再拉一次，保证看到的是最新一笔。
                     delay(BILL_SETTLE_DELAY_MS)
@@ -1539,7 +1563,7 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
                     _ui.value = cur.copy(deviceName = name)
                     // 会话里也补上，下次冷启动才有名字可显示
                     cur.session?.takeIf { it.deviceId == deviceId && it.deviceName != name }?.let {
-                        sessionStore.save(it.copy(deviceName = name))
+                        sessionStore.updateActive(it) { active -> active.copy(deviceName = name) }
                     }
                 }
 
@@ -1556,16 +1580,17 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
      *
      * 进程可能在上一次用水途中被杀，磁盘里留了一条会话记录。这里向服务端核对：
      * - 设备还在出水，且 `gene.time` 和记录里一致 → 还是同一次用水，认领回来
-     * - 已停水 / 时间对不上（说明这是新的一次）/ 设备对不上 → 记录作废，清掉
+     * - 已停水或设备开始了下一次用水 → 保存待结算记录
      *
      * 服务端没有「列出我的设备」接口（`/ui/app/master` 只有账号、`/acc/stat` 只有登录态），
      * 所有设备接口都必须带 did，所以设备号只能从这个本地记录里取。
      */
     private fun restoreSession(token: String) {
+        SessionWatchService.resumeSettlement(app)
         val saved = sessionStore.load() ?: return
         if (System.currentTimeMillis() - saved.startedAt > SESSION_MAX_AGE_MS) {
             AppLog.i("Device", "会话超过 10 小时，清除记录 did=${saved.deviceId}")
-            sessionStore.clear()
+            sessionStore.clear(saved)
             return
         }
         AppLog.i(
@@ -1576,7 +1601,7 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             val r = api.devStatus(token, saved.deviceId)
             val cur = _ui.value
-            if (cur.token != token || cur.session != null || sessionStore.load() != saved) return@launch
+            if (cur.token != token || cur.session != null || sessionStore.load()?.sameUse(saved) != true) return@launch
             when (r) {
                 is ApiResult.Ok -> {
                     val status = r.data
@@ -1603,15 +1628,16 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
                         // 记录里没名字（启动那次请求失败）就补一次
                         if (!keepScan && saved.deviceName.isNullOrBlank()) loadDeviceName(saved.deviceId)
                     } else {
-                        AppLog.i("Device", "会话已失效，清除记录")
-                        sessionStore.clear()
+                        sessionStore.moveToPending(
+                            saved, cur.account(Platform.HUI798).settlementOwner, System.currentTimeMillis()
+                        )
+                        SessionWatchService.start(app)
                     }
                 }
 
                 is ApiResult.Err -> {
                     // 网络失败不销毁记录：下次启动还有机会认领，误清就等于把这笔水丢了
                     AppLog.w("Device", "对账失败，保留记录: ${r.message}")
-                    // 但鉴权失效不是网络问题 —— 记录留着也没意义，登出会一并清掉
                     handleAuthError(Platform.HUI798, r.code)
                 }
             }
@@ -1797,6 +1823,11 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
                             updateDismissed = false,
                             updateError = null,
                             updateUpToDate = false,
+                            updateStage = if (state.updateStage.isBusy) {
+                                state.updateStage
+                            } else {
+                                UpdateStage.Idle
+                            },
                         )
                     }
 
@@ -1811,6 +1842,11 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
                             updateInfo = null,
                             updateUpToDate = !silent,
                             updateError = null,
+                            updateStage = if (state.updateStage.isBusy) {
+                                state.updateStage
+                            } else {
+                                UpdateStage.Idle
+                            },
                         )
                     }
 
@@ -1840,8 +1876,8 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
     }
 
     /**
-     * 切换更新渠道：持久化到 UiPrefs，取消旧请求，清掉旧结果 / 错误 / 弹窗，
-     * 随即按新渠道重新检查（不静默换渠道）。
+     * 切换更新渠道：持久化到 UiPrefs，取消旧检查与旧下载，清理未完成 .part，
+     * 清掉旧结果 / 错误 / 弹窗 / 一次性事件，随即按新渠道重新检查（不静默换渠道）。
      */
     fun setUpdateChannel(channel: UpdateChannel) {
         val current = _ui.value.updateChannel
@@ -1851,6 +1887,10 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
         updateJob = null
         updateDownloadJob?.cancel()
         updateDownloadJob = null
+        clearUpdateInstallMemory()
+        viewModelScope.launch(Dispatchers.IO) {
+            ApkDownloader.cleanStalePartFiles(ApkDownloader.updateDir(app.filesDir))
+        }
         AppLog.i("Update", "切换更新渠道 ${current.id} -> ${channel.id}")
         _ui.update {
             it.copy(
@@ -1860,47 +1900,311 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
                 updateError = null,
                 updateUpToDate = false,
                 updateDismissed = false,
-                updatePreparing = false,
-                updateDownloadUrl = null,
+                updateStage = UpdateStage.Idle,
+                updateHostEvent = null,
             )
         }
         checkUpdate(silent = false)
     }
 
-    /** 「以后再说」：只关这一次，下次启动还会提醒。 */
+    /** 「以后再说」：只关这一次；下载/校验期间由弹窗禁用，防御性再拦一次。 */
     fun dismissUpdate() {
-        _ui.value = _ui.value.copy(updateDismissed = true)
+        if (_ui.value.updateStage.isBusy) return
+        updateDownloadJob?.cancel()
+        updateDownloadJob = null
+        clearUpdateInstallMemory()
+        _ui.value = _ui.value.copy(
+            updateDismissed = true,
+            updateStage = UpdateStage.Idle,
+            updateHostEvent = null,
+        )
     }
 
     /**
-     * 「立即更新」：按结果所属渠道给出下载 / 页面地址。
+     * 「立即更新 / 重试」：严格在当前渠道内解析正式 APK 地址并应用内下载，校验通过后进入安装流程。
      *
-     * - Gitee：直接打开 browser_download_url（无 APK 打开 Gitee release 页），不走 GithubMirror；
-     * - GitHub：探测镜像，全失败退回 GitHub release 页；
-     * 切换渠道会取消本次准备并清空一次性地址。
+     * - Gitee：只用 info.apkUrl，不探测镜像；
+     * - GitHub：当前渠道内探测镜像，全失败留在当前渠道报错，绝不退回 release 页面；
+     * - 重复点击在 Resolving / Downloading / Verifying 期间直接忽略。
      */
     fun downloadUpdate() {
         val state = _ui.value
         val info = state.updateInfo ?: return
-        if (state.updatePreparing) return
         val channel = info.channel
+        if (state.updateChannel != channel || state.updateStage.isBusy) return
+
         updateDownloadJob?.cancel()
+        clearUpdateInstallMemory()
         updateDownloadJob = viewModelScope.launch {
-            _ui.update { it.copy(updatePreparing = true) }
-            val target = UpdateEndpoints.downloadTarget(
-                channel = channel,
-                apkUrl = info.apkUrl,
-                pageUrl = info.pageUrl,
-                githubResolve = { GithubMirror.resolve(it) },
-            )
-            if (!isActive || _ui.value.updateChannel != channel) return@launch
-            AppLog.i("Update", "下载地址(${channel.id}): $target")
-            _ui.update { it.copy(updatePreparing = false, updateDownloadUrl = target) }
+            val coroCtx = currentCoroutineContext()
+            fun stillCurrent(): Boolean = coroCtx.isActive &&
+                _ui.value.updateChannel == channel &&
+                _ui.value.updateInfo?.version == info.version
+
+            _ui.update { it.copy(updateDismissed = false, updateError = null) }
+
+            if (info.apkUrl.isNullOrBlank()) {
+                AppLog.w("Update", "当前渠道无正式 APK 附件 channel=${channel.id}")
+                _ui.update { it.copy(updateStage = UpdateStage.Failed(UpdateMessages.NO_RELEASE_APK)) }
+                return@launch
+            }
+
+            _ui.update { if (stillCurrent()) it.copy(updateStage = UpdateStage.Resolving) else it }
+            val target = try {
+                UpdateEndpoints.downloadTarget(
+                    channel = channel,
+                    apkUrl = info.apkUrl,
+                    githubResolve = { GithubMirror.resolve(it) },
+                )
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                AppLog.w("Update", "解析下载地址异常 channel=${channel.id}: ${e.javaClass.simpleName}")
+                null
+            }
+            if (!stillCurrent()) return@launch
+            if (target.isNullOrBlank()) {
+                val msg = if (info.apkUrl.isNullOrBlank()) {
+                    UpdateMessages.NO_RELEASE_APK
+                } else {
+                    UpdateMessages.RESOLVE_FAILED
+                }
+                _ui.update { it.copy(updateStage = UpdateStage.Failed(msg)) }
+                return@launch
+            }
+
+            val updatesDir = ApkDownloader.updateDir(app.filesDir)
+            val targetFile = File(updatesDir, updateApkFileName(info.version))
+            val partFile = File(updatesDir, targetFile.name + ".part")
+            AppLog.i("Update", "开始应用内下载 channel=${channel.id} target=${targetFile.name}")
+
+            try {
+                _ui.update { if (stillCurrent()) it.copy(updateStage = UpdateStage.Downloading()) else it }
+                apkDownloader.download(target, targetFile) { downloaded, total ->
+                    if (stillCurrent()) {
+                        _ui.update { st ->
+                            if (st.updateChannel == channel &&
+                                st.updateInfo?.version == info.version &&
+                                st.updateStage is UpdateStage.Downloading
+                            ) {
+                                st.copy(updateStage = UpdateStage.Downloading(downloaded, total))
+                            } else {
+                                st
+                            }
+                        }
+                    }
+                }
+                if (!stillCurrent()) return@launch
+
+                _ui.update { if (stillCurrent()) it.copy(updateStage = UpdateStage.Verifying) else it }
+                when (val vr = ApkVerifier.verify(app, targetFile, info.version, BuildConfig.VERSION_CODE.toLong())) {
+                    is ApkVerifyResult.Reject -> {
+                        runCatching { if (targetFile.exists()) targetFile.delete() }
+                        if (stillCurrent()) {
+                            AppLog.w("Update", "APK 校验未通过: ${vr.logReason}")
+                            _ui.update { it.copy(updateStage = UpdateStage.Failed(UpdateMessages.VERIFY_FAILED)) }
+                        }
+                    }
+
+                    is ApkVerifyResult.Ok -> {
+                        if (!stillCurrent()) return@launch
+                        verifiedApkPath = targetFile.absolutePath
+                        startInstallAfterVerification(info, channel)
+                    }
+                }
+            } catch (ce: CancellationException) {
+                runCatching { if (partFile.exists()) partFile.delete() }
+                throw ce
+            } catch (e: ApkDownloadException) {
+                runCatching { if (partFile.exists()) partFile.delete() }
+                if (stillCurrent()) {
+                    AppLog.w("Update", "下载失败 channel=${channel.id}: ${e.userMessage}")
+                    _ui.update { it.copy(updateStage = UpdateStage.Failed(e.userMessage)) }
+                }
+            } catch (e: Exception) {
+                runCatching { if (partFile.exists()) partFile.delete() }
+                if (stillCurrent()) {
+                    AppLog.w("Update", "更新流程异常: ${e.javaClass.simpleName}", e)
+                    _ui.update { it.copy(updateStage = UpdateStage.Failed(UpdateMessages.NETWORK_FAILED)) }
+                }
+            }
         }
     }
 
-    /** 界面打开链接后调用，把一次性地址清掉，避免重复打开。 */
-    fun consumeDownloadUrl() {
-        _ui.value = _ui.value.copy(updateDownloadUrl = null)
+    /** 用户点击「取消下载」：真正取消 OkHttp Call、删除 .part，并回到可重新下载的空闲态。 */
+    fun cancelUpdateDownload() {
+        if (_ui.value.updateStage !is UpdateStage.Resolving &&
+            _ui.value.updateStage !is UpdateStage.Downloading
+        ) {
+            return
+        }
+        updateDownloadJob?.cancel()
+        updateDownloadJob = null
+        clearUpdateInstallMemory()
+        viewModelScope.launch(Dispatchers.IO) {
+            ApkDownloader.cleanStalePartFiles(ApkDownloader.updateDir(app.filesDir))
+        }
+        _ui.update { it.copy(updateStage = UpdateStage.Idle, updateHostEvent = null) }
+    }
+
+    /** 「去授权」按钮：明确由用户触发跳系统授权页（或已授权时直接继续拉起安装器）。 */
+    fun requestInstallPermissionSettings() {
+        val state = _ui.value
+        val info = state.updateInfo ?: return
+        if (state.updateChannel != info.channel) return
+        if (app.packageManager.canRequestPackageInstalls()) {
+            val path = verifiedApkPath
+            if (path != null && File(path).isFile) {
+                _ui.update { it.copy(updateStage = UpdateStage.PendingInstall) }
+                emitLaunchInstallerEvent(path)
+            } else {
+                downloadUpdate()
+            }
+            return
+        }
+        autoSettingsOnForeground = false
+        emitOpenSettingsEvent()
+    }
+
+    /** 宿主 Activity 前后台状态同步（ON_RESUME / ON_PAUSE），外部 Intent 只在前台拉起。 */
+    fun onUpdateHostForeground(foreground: Boolean) {
+        isHostForeground = foreground
+        if (!foreground) return
+
+        when (_ui.value.updateStage) {
+            is UpdateStage.WaitingInstallPermission -> {
+                if (app.packageManager.canRequestPackageInstalls()) {
+                    autoSettingsOnForeground = false
+                    val path = verifiedApkPath
+                    if (path != null && File(path).isFile) {
+                        _ui.update { it.copy(updateStage = UpdateStage.PendingInstall) }
+                        emitLaunchInstallerEvent(path)
+                    } else {
+                        _ui.update {
+                            it.copy(updateStage = UpdateStage.Failed(UpdateMessages.VERIFY_FAILED))
+                        }
+                    }
+                } else if (autoSettingsOnForeground) {
+                    // 仅在下载完成时应用处于后台、回到前台首次自动跳一次授权页；
+                    // 从授权页返回且未授权时 autoSettingsOnForeground 已清空，不会循环跳。
+                    emitOpenSettingsEvent()
+                }
+            }
+
+            is UpdateStage.PendingInstall -> {
+                if (pendingAutoLaunchOnForeground) {
+                    pendingAutoLaunchOnForeground = false
+                    val path = verifiedApkPath
+                    if (path != null && File(path).isFile) {
+                        emitLaunchInstallerEvent(path)
+                    } else {
+                        _ui.update {
+                            it.copy(updateStage = UpdateStage.Failed(UpdateMessages.VERIFY_FAILED))
+                        }
+                    }
+                }
+            }
+
+            else -> Unit
+        }
+    }
+
+    /** 宿主消费一次性事件（按 id 匹配，避免误清新产生的事件）。 */
+    fun consumeUpdateHostEvent(eventId: Long) {
+        _ui.update { st ->
+            if (st.updateHostEvent?.id == eventId) st.copy(updateHostEvent = null) else st
+        }
+    }
+
+    fun onUpdateInstallSettingsFailed() {
+        _ui.update {
+            it.copy(
+                updateStage = UpdateStage.Failed(UpdateMessages.SETTINGS_LAUNCH_FAILED),
+                updateDismissed = false,
+            )
+        }
+    }
+
+    fun onUpdateInstallPermissionMissing() {
+        autoSettingsOnForeground = false
+        pendingAutoLaunchOnForeground = false
+        _ui.update {
+            it.copy(
+                updateStage = UpdateStage.WaitingInstallPermission,
+                updateDismissed = false,
+            )
+        }
+    }
+
+    /** 系统安装器已成功拉起：消费完事件并关闭更新弹窗；APK 文件保留供安装器异步读取。 */
+    fun onUpdateInstallerLaunched() {
+        clearUpdateInstallMemory()
+        _ui.update {
+            it.copy(
+                updateStage = UpdateStage.Idle,
+                updateHostEvent = null,
+                updateDismissed = true,
+            )
+        }
+    }
+
+    /** 拉起安装器失败：保留弹窗与 APK 文件，显示原因和重试入口。 */
+    fun onUpdateInstallerLaunchFailed() {
+        pendingAutoLaunchOnForeground = false
+        _ui.update {
+            it.copy(
+                updateStage = UpdateStage.Failed(UpdateMessages.INSTALL_LAUNCH_FAILED),
+                updateDismissed = false,
+            )
+        }
+    }
+
+    private fun startInstallAfterVerification(info: UpdateInfo, channel: UpdateChannel) {
+        if (_ui.value.updateChannel != channel || _ui.value.updateInfo?.version != info.version) return
+        val path = verifiedApkPath ?: return
+        if (app.packageManager.canRequestPackageInstalls()) {
+            _ui.update { it.copy(updateStage = UpdateStage.PendingInstall) }
+            if (isHostForeground) {
+                emitLaunchInstallerEvent(path)
+            } else {
+                // 应用在后台：标记为待安装，等回到前台再拉起，不在后台启动 Activity
+                pendingAutoLaunchOnForeground = true
+            }
+        } else {
+            _ui.update { it.copy(updateStage = UpdateStage.WaitingInstallPermission) }
+            autoSettingsOnForeground = true
+            if (isHostForeground) emitOpenSettingsEvent()
+        }
+    }
+
+    private fun emitOpenSettingsEvent() {
+        if (!isHostForeground) return
+        autoSettingsOnForeground = false
+        val event = UpdateHostEvent(
+            id = ++updateEventSeq,
+            type = UpdateHostEvent.Type.OPEN_INSTALL_SETTINGS,
+        )
+        _ui.update { it.copy(updateHostEvent = event) }
+    }
+
+    private fun emitLaunchInstallerEvent(path: String) {
+        if (!isHostForeground) {
+            pendingAutoLaunchOnForeground = true
+            return
+        }
+        pendingAutoLaunchOnForeground = false
+        val event = UpdateHostEvent(
+            id = ++updateEventSeq,
+            type = UpdateHostEvent.Type.LAUNCH_INSTALLER,
+            apkPath = path,
+        )
+        _ui.update { it.copy(updateHostEvent = event) }
+    }
+
+    /** 只清内存引用与自动拉起标志；绝不动已下载好的 .apk 文件。 */
+    private fun clearUpdateInstallMemory() {
+        verifiedApkPath = null
+        pendingAutoLaunchOnForeground = false
+        autoSettingsOnForeground = false
     }
 }

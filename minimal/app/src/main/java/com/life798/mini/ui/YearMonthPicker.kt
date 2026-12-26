@@ -7,8 +7,8 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -22,6 +22,7 @@ import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.overlay.OverlayDialog
 import top.yukonga.miuix.kmp.theme.MiuixTheme
+import kotlin.math.abs
 
 /**
  * 年月双滚轮。
@@ -34,7 +35,7 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
  * - 年份：显示 `最早年-1 .. 最晚年+1`，只能停在有账单的年份上
  * - 月份：显示 `01..12`，只能停在当年有账单月份的区间内
  *
- * 这样滚轮视觉连续（不会出现「滚一下跳两个月」），又停不到没有记录的地方。
+ * 滚轮连续显示年月，遇到中间没有记录的年月时沿滚动方向跳过。
  *
  * @param years 有账单的年份，顺序不限（内部会排序）
  * @param initialYear 当前选中的年份
@@ -57,21 +58,14 @@ fun YearMonthPickerDialog(
     val minYear = sortedYears.first()
     val maxYear = sortedYears.last()
 
-    var year by remember { mutableIntStateOf(initialYear.coerceIn(minYear, maxYear)) }
-    var month by remember { mutableIntStateOf(initialMonth.coerceIn(1, 12)) }
-
-    val months = remember(year, years) { monthsOf(year) }
-    // 没有数据的年份给个兜底区间，避免 selectableRange 为空直接崩
-    val monthRange = remember(months) {
-        if (months.isEmpty()) 1..12 else months.min()..months.max()
+    var year by remember(years) {
+        mutableIntStateOf(if (initialYear in years) initialYear else maxYear)
     }
-
-    // 换年之后月份可能越界：比如 2026 年只有 9-11 月，而当前停在上一年选中的 12 月
-    LaunchedEffect(monthRange) {
-        if (month !in monthRange) {
-            month = month.coerceIn(monthRange.first, monthRange.last)
-        }
-    }
+    var preferredMonth by remember { mutableIntStateOf(initialMonth) }
+    val months = remember(year, years) { monthsOf(year).sorted() }
+    if (months.isEmpty()) return
+    // 换年时同步计算显示值，确保立即点击确定也只会提交有账单的月份。
+    val month = months.minBy { abs(it - preferredMonth) }
 
     OverlayDialog(
         show = true,
@@ -89,20 +83,22 @@ fun YearMonthPickerDialog(
                 WheelColumn(label = "年", modifier = Modifier.weight(1f)) {
                     WheelPicker(
                         value = year,
-                        onValueChange = { year = it },
+                        onValueChange = { year = sortedYears.snapToRecord(year, it) },
                         selectableRange = minYear..maxYear,
                         displayRange = (minYear - 1)..(maxYear + 1),
                         label = { it.toString() }
                     )
                 }
                 WheelColumn(label = "月", modifier = Modifier.weight(1f)) {
-                    WheelPicker(
-                        value = month,
-                        onValueChange = { month = it },
-                        selectableRange = monthRange,
-                        displayRange = 1..12,
-                        label = { it.toString().padStart(2, '0') }
-                    )
+                    key(year) {
+                        WheelPicker(
+                            value = month,
+                            onValueChange = { preferredMonth = months.snapToRecord(month, it) },
+                            selectableRange = months.first()..months.last(),
+                            displayRange = 1..12,
+                            label = { it.toString().padStart(2, '0') }
+                        )
+                    }
                 }
             }
 
@@ -127,6 +123,10 @@ fun YearMonthPickerDialog(
         }
     }
 }
+
+/** 滚轮给出的目标在首尾区间内。按方向取值，避免跨空档时反复弹回原值。 */
+private fun List<Int>.snapToRecord(current: Int, target: Int): Int =
+    if (target > current) first { it >= target } else last { it <= target }
 
 /** 滚轮上方的小标题。只有两列且都是数字，标一下「年 / 月」比让用户猜更省事。 */
 @Composable

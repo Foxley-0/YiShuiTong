@@ -178,14 +178,14 @@ fun LoginRequiredDialog(
     )
 }
 
-private data class InfoItem(val title: String, val desc: String)
+internal data class InfoItem(val title: String, val desc: String)
 
 /**
  * 共用说明卡片：全部使用 miuix 原生组件与主题 token，不自绘图标/底色。
  * 版式：圆形图标 → 标题 → 主色副标题 → 三条说明卡片 → 两个原生 TextButton → 脚注。
  */
 @Composable
-private fun InfoCardDialog(
+internal fun InfoCardDialog(
     icon: ImageVector,
     title: String,
     subtitle: String,

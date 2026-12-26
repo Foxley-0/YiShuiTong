@@ -2,12 +2,7 @@ package com.life798.mini.ui.devicecard
 
 import com.life798.mini.core.Platform
 
-/**
- * 设备类型。**只决定图标**，不决定卡片长什么样、不决定去哪一页。
- *
- * 这个枚举故意做得极薄：加一种新设备（比如吹风机）只需要在这里补一项、
- * 在 [DeviceIcons] 里补一个图标，卡片本体一行都不用改。
- */
+/** 设备图标和交互类型。 */
 enum class DeviceKind {
     /** 饮水机 / 直饮水。 */
     DRINK,
@@ -17,6 +12,9 @@ enum class DeviceKind {
 
     /** 洗衣机。 */
     WASHER,
+
+    /** 哈啰单车。 */
+    BIKE,
 
     /**
      * 洗完了、但用户还没手动清除的洗衣机。
@@ -40,12 +38,14 @@ enum class DeviceKind {
  * [startedAt] 非空表示这台设备正在用，副行改成计时，由卡片自己每秒推进。
  */
 data class DeviceCardItem(
-    val platform: Platform,
+    /** 用水、洗衣的账号平台。骑行使用单独的哈啰账号，不写入常用设备。 */
+    val platform: Platform?,
+    /** 单车按会话编号打开原订单，同一辆车的多笔订单可以独立处理。 */
     val deviceId: String,
     val kind: DeviceKind,
     /** 已经带平台前缀的显示名，例如 `798-雅三饮水机`。 */
     val title: String,
-    /** 副行。正在使用时会被计时覆盖。 */
+    /** 副行。计时中的单车将其用作时长前的状态说明。 */
     val subtitle: String? = null,
     /** 右侧小标签，目前只有常用设备的「在用」。 */
     val badge: String? = null,
@@ -61,8 +61,8 @@ data class DeviceCardItem(
     /** 排序用时间戳。 */
     val at: Long = 0L,
 ) {
-    /** 跨平台去重键：两个平台的设备编号可能撞车，必须带平台。 */
-    val key: String get() = "${platform.id}:$deviceId"
+    /** 跨平台去重键。保留原有用水、洗衣设备的键名。 */
+    val key: String = "${platform?.id ?: "hellobike"}:$deviceId"
 
     val running: Boolean get() = startedAt != null
 }

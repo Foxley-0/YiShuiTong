@@ -1,7 +1,11 @@
 package com.life798.mini.ui
 
+import com.life798.mini.ui.motion.AppMotion
+import com.life798.mini.ui.motion.pressMotion
+
 import android.os.Build
 import androidx.compose.foundation.layout.Column
+import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -57,7 +61,7 @@ fun AppearanceScreen(
             title = "外观",
             scrollBehavior = scrollBehavior,
             navigationIcon = {
-                IconButton(onClick = onBack) {
+                IconButton(onClick = onBack, modifier = Modifier.pressMotion(scale = 0.94f)) {
                     Icon(
                         imageVector = MiuixIcons.Back,
                         contentDescription = "返回",
@@ -81,6 +85,7 @@ fun AppearanceScreen(
                 Card(modifier = Modifier.fillMaxWidth()) {
                     OverlayDropdownPreference(
                         title = "深浅模式",
+                        modifier = Modifier.animateContentSize(AppMotion.layout()),
                         summary = "决定界面跟随系统还是固定深浅",
                         items = THEME_OPTIONS,
                         selectedIndex = themeMode.coerceIn(THEME_OPTIONS.indices),
@@ -88,6 +93,7 @@ fun AppearanceScreen(
                     )
                     OverlayDropdownPreference(
                         title = "配色方案",
+                        modifier = Modifier.animateContentSize(AppMotion.layout()),
                         summary = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                             "跟随壁纸会从系统主题色提取主色"
                         } else {
@@ -99,6 +105,7 @@ fun AppearanceScreen(
                     )
                     OverlayDropdownPreference(
                         title = "底栏样式",
+                        modifier = Modifier.animateContentSize(AppMotion.layout()),
                         summary = "胶囊悬浮更接近 HyperOS，长条更传统",
                         items = BOTTOM_BAR_OPTIONS,
                         selectedIndex = bottomBarStyle.coerceIn(BOTTOM_BAR_OPTIONS.indices),

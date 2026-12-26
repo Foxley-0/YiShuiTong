@@ -1,6 +1,15 @@
 package com.life798.mini.ui
 
 import android.graphics.BitmapFactory
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.togetherWith
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -19,11 +28,13 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -34,6 +45,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -46,6 +58,9 @@ import androidx.compose.ui.unit.sp
 import com.life798.mini.core.Platform
 import com.life798.mini.core.UsageConsent
 import com.life798.mini.core.UsageNotice
+import com.life798.mini.hellobike.core.HellobikeViewModel
+import com.life798.mini.ui.motion.AppMotion
+import com.life798.mini.ui.motion.pressMotion
 import top.yukonga.miuix.kmp.basic.Button
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Checkbox
@@ -88,6 +103,7 @@ fun LoginScreen(
     mode: LoginMode = LoginMode.FIRST,
     onSelectPlatform: (Platform) -> Unit = {},
     onBack: (() -> Unit)? = null,
+    bikeModel: HellobikeViewModel? = null,
     onRefreshCaptcha: (Platform) -> Unit,
     onSendSms: (Platform, phone: String, graphCode: String) -> Unit,
     onLogin: (Platform, phone: String, smsCode: String) -> Unit,
@@ -118,6 +134,7 @@ fun LoginScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
+            .animateContentSize(animationSpec = tween(AppMotion.colorMs))
             // 背景交给 miuix 的 background：浅色 #F2F3F5、暗色 #121212 自动切换。
             .statusBarsPadding()
             .navigationBarsPadding()
@@ -142,13 +159,23 @@ fun LoginScreen(
         }
 
         // 大标题当视觉重心，不用 logo
-        Text(
-            text = if (platform == Platform.HUI798) "登录一水通" else "登录胖乖生活",
-            fontSize = 34.sp,
-            fontWeight = FontWeight.Bold,
-            color = MiuixTheme.colorScheme.onSurface
-        )
-        if (platform == Platform.HUI798) {
+        AnimatedContent(
+            targetState = platform,
+            transitionSpec = { fadeIn(tween(AppMotion.fadeInMs)) togetherWith fadeOut(tween(AppMotion.fadeOutMs)) },
+            label = "loginPlatformHeading",
+        ) { targetPlatform ->
+            Text(
+                text = if (targetPlatform == Platform.HUI798) "登录一水通" else "登录胖乖生活",
+                fontSize = 34.sp,
+                fontWeight = FontWeight.Bold,
+                color = MiuixTheme.colorScheme.onSurface
+            )
+        }
+        AnimatedVisibility(
+            visible = platform == Platform.HUI798,
+            enter = expandVertically(tween(AppMotion.colorMs)) + fadeIn(tween(AppMotion.fadeInMs)),
+            exit = shrinkVertically(tween(AppMotion.colorMs)) + fadeOut(tween(AppMotion.fadeOutMs)),
+        ) {
             Spacer(Modifier.height(8.dp))
             Text(
                 text = "扫码启动用水设备",
@@ -164,6 +191,10 @@ fun LoginScreen(
                 selected = platform,
                 onSelect = onSelectPlatform,
             )
+            if (bikeModel != null) {
+                Spacer(Modifier.height(8.dp))
+                HellobikeLoginEntry(bikeModel)
+            }
             Spacer(Modifier.height(20.dp))
         }
 
@@ -181,21 +212,13 @@ fun LoginScreen(
             Spacer(Modifier.height(16.dp))
         }
 
-        TextField(
+        DigitTextField(
             value = form.phone,
-            onValueChange = {
-                onFormChange(platform, it.filter(Char::isDigit).take(11), null, null)
-            },
+            onValueChange = { onFormChange(platform, it, null, null) },
             label = "手机号",
-            singleLine = true,
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
-            cornerRadius = 16.dp,
-            colors = TextFieldDefaults.textFieldColors(
-                backgroundColor = MiuixTheme.colorScheme.surfaceContainer
-            ),
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(56.dp)
+            maxLength = 11,
+            keyboardType = KeyboardType.Phone,
+            modifier = Modifier.fillMaxWidth().height(56.dp),
         )
 
         // 798 才有的图形验证码
@@ -222,6 +245,7 @@ fun LoginScreen(
                     modifier = Modifier
                         .width(CAPTCHA_COLUMN_WIDTH)
                         .height(56.dp)
+                        .pressMotion(scale = 0.96f)
                         .clip(RoundedCornerShape(8.dp))
                         .background(MiuixTheme.colorScheme.surfaceContainer)
                         .clickable { onRefreshCaptcha(platform) },
@@ -254,23 +278,12 @@ fun LoginScreen(
         Spacer(Modifier.height(12.dp))
 
         Row(verticalAlignment = Alignment.CenterVertically) {
-            TextField(
+            DigitTextField(
                 value = form.smsCode,
-                onValueChange = {
-                    if (it.length <= 8) {
-                        onFormChange(platform, null, null, it.filter(Char::isDigit))
-                    }
-                },
+                onValueChange = { onFormChange(platform, null, null, it) },
                 label = "短信验证码",
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                cornerRadius = 16.dp,
-                colors = TextFieldDefaults.textFieldColors(
-                    backgroundColor = MiuixTheme.colorScheme.surfaceContainer
-                ),
-                modifier = Modifier
-                    .weight(1f)
-                    .height(56.dp)
+                maxLength = 8,
+                modifier = Modifier.weight(1f).height(56.dp),
             )
             Spacer(Modifier.width(8.dp))
             TextButton(
@@ -325,6 +338,7 @@ fun LoginScreen(
                 color = MiuixTheme.colorScheme.onSurfaceSecondary,
                 modifier = Modifier
                     .weight(1f)
+                    .pressMotion(scale = 0.96f)
                     .clickable { showNotice = true }
                     .padding(vertical = 8.dp)
             )
@@ -342,6 +356,7 @@ fun LoginScreen(
             colors = ButtonDefaults.buttonColorsPrimary(),
             modifier = Modifier
                 .fillMaxWidth()
+                .pressMotion(scale = 0.96f, enabled = !form.busy && configured && agreed)
                 .height(52.dp)
         ) {
             if (form.busy) {
@@ -351,10 +366,14 @@ fun LoginScreen(
             }
         }
 
-        if (form.message != null) {
+        AnimatedVisibility(
+            visible = form.message != null,
+            enter = expandVertically(tween(AppMotion.colorMs)) + fadeIn(tween(AppMotion.fadeInMs)),
+            exit = shrinkVertically(tween(AppMotion.colorMs)) + fadeOut(tween(AppMotion.fadeOutMs)),
+        ) {
             Spacer(Modifier.height(14.dp))
             Text(
-                text = form.message,
+                text = form.message.orEmpty(),
                 fontSize = 13.sp,
                 color = if (form.messageIsError) {
                     MiuixTheme.colorScheme.error
@@ -365,6 +384,17 @@ fun LoginScreen(
                 modifier = Modifier.fillMaxWidth()
             )
         }
+
+        // 定位提醒只做文字说明：不检查、不阻断任何平台的登录。
+        Spacer(Modifier.height(16.dp))
+        Text(
+            text = "提示：哈啰骑行开锁需要手机定位；未授权或定位未开启不影响登录，开锁前会提示开启。",
+            fontSize = 12.sp,
+            lineHeight = 18.sp,
+            color = MiuixTheme.colorScheme.onSurfaceSecondary,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.fillMaxWidth().testTag("login-location-hint")
+        )
 
         // 底部只留白：同意入口统一在勾选行，别处不再重复出现《使用须知》链接
         Spacer(Modifier.height(32.dp))
@@ -380,6 +410,32 @@ fun LoginScreen(
             }
         },
         onDismissRequest = { showNotice = false }
+    )
+}
+
+@Composable
+private fun HellobikeLoginEntry(model: HellobikeViewModel) {
+    val state by model.state.collectAsState()
+    val label = when {
+        state.restoreFailed -> "重新读取哈啰账号"
+        state.restoring -> "正在读取哈啰账号…"
+        state.connected -> "管理哈啰账号"
+        else -> "登录哈啰单车"
+    }
+    TextButton(
+        text = label,
+        enabled = !state.restoring,
+        onClick = {
+            when {
+                state.restoreFailed -> model.retryRestore()
+                else -> model.manageLogin(change = state.connected)
+            }
+        },
+        modifier = Modifier.fillMaxWidth().pressMotion(scale = 0.98f, enabled = !state.restoring),
+        colors = ButtonDefaults.textButtonColors(
+            color = MiuixTheme.colorScheme.surfaceContainer,
+            textColor = MiuixTheme.colorScheme.primary,
+        ),
     )
 }
 
@@ -404,28 +460,40 @@ internal fun PlatformSwitcher(
     ) {
         Platform.entries.forEach { platform ->
             val active = platform == selected
+            val backgroundColor by animateColorAsState(
+                targetValue = if (active) MiuixTheme.colorScheme.primary
+                else androidx.compose.ui.graphics.Color.Transparent,
+                animationSpec = tween(AppMotion.colorMs),
+                label = "loginPlatformBackground",
+            )
+            val textColor by animateColorAsState(
+                targetValue = if (active) MiuixTheme.colorScheme.onPrimary
+                else MiuixTheme.colorScheme.onSurfaceSecondary,
+                animationSpec = tween(AppMotion.colorMs),
+                label = "loginPlatformText",
+            )
             Box(
                 modifier = Modifier
                     .weight(1f)
+                    .pressMotion(scale = 0.98f)
                     .clip(RoundedCornerShape(12.dp))
-                    .background(
-                        if (active) MiuixTheme.colorScheme.primary
-                        else androidx.compose.ui.graphics.Color.Transparent
-                    )
+                    .background(backgroundColor)
                     .clickable { onSelect(platform) }
                     .padding(vertical = 10.dp),
                 contentAlignment = Alignment.Center
             ) {
-                Text(
-                    text = platform.label,
-                    fontSize = 15.sp,
-                    fontWeight = if (active) FontWeight.Medium else FontWeight.Normal,
-                    color = if (active) {
-                        MiuixTheme.colorScheme.onPrimary
-                    } else {
-                        MiuixTheme.colorScheme.onSurfaceSecondary
-                    }
-                )
+                AnimatedContent(
+                    targetState = active,
+                    transitionSpec = { fadeIn(tween(AppMotion.fadeInMs)) togetherWith fadeOut(tween(AppMotion.fadeOutMs)) },
+                    label = "loginPlatformWeight",
+                ) { isActive ->
+                    Text(
+                        text = platform.label,
+                        fontSize = 15.sp,
+                        fontWeight = if (isActive) FontWeight.Medium else FontWeight.Normal,
+                        color = textColor,
+                    )
+                }
             }
         }
     }

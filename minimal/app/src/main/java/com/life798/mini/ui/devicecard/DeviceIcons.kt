@@ -20,6 +20,7 @@ import androidx.compose.ui.unit.dp
  * - 饮水：直筒马克杯 + C 形把手 + 两滴水（官方那个杯子，不是饮水机）
  * - 淋浴：小号半圆伞顶喷头 + 拱形软管 + 三颗水珠（喷头只占旧版的六成宽，水珠放大）
  * - 洗衣：机身 + 顶部控制条（圆点 + 短横）+ 双圈圆舱门
+ * - 单车：双轮 + 三角车架 + 圆角车座和车把
  *
  * 画法照 MiuixIcons 的源码结构：`ImageVector.Builder` + 24dp 默认尺寸 + `fill` 实心路径，
  * 首次访问构建一次后由 `by lazy` 缓存（库里用的是 `private var _x: ImageVector?`，
@@ -224,7 +225,7 @@ object DeviceIcons {
         }
     }
 
-    /** 时钟：表盘挖空成环 + L 形指针。 */
+    /** 时钟：表盘挖空成环 + L 形指针。首页卡片栏的「最近 7 天」入口用它。 */
     val Clock: ImageVector by lazy {
         icon("Clock") {
             circle(cx = 12f, cy = 12f, r = 9.2f)
@@ -238,6 +239,67 @@ object DeviceIcons {
             lineTo(11.2f, 13.6f)
             close()
         }
+    }
+
+    /** 双轮与车架独立填充，避免 EvenOdd 在轮圈交点挖出缺口。 */
+    val Bike: ImageVector by lazy {
+        icon(
+            "Bike",
+            {
+                circle(6.5f, 15.3f, 4.1f)
+                circle(6.5f, 15.3f, 2.5f)
+                circle(17.5f, 15.3f, 4.1f)
+                circle(17.5f, 15.3f, 2.5f)
+            },
+            {
+                // 后轮轴、车座管、前叉之间的两个三角形。
+                moveTo(5.8f, 14.9f)
+                lineTo(8.4f, 9f)
+                quadTo(8.6f, 8.5f, 9.1f, 8.5f)
+                lineTo(15.8f, 8.5f)
+                lineTo(16.1f, 9.6f)
+                lineTo(12.3f, 15.7f)
+                quadTo(12f, 16.1f, 11.5f, 16.1f)
+                lineTo(6.5f, 16.1f)
+                quadTo(5.4f, 16.1f, 5.8f, 14.9f)
+                close()
+
+                moveTo(7.7f, 14.5f)
+                lineTo(9.2f, 11.1f)
+                lineTo(10.5f, 14.5f)
+                close()
+
+                moveTo(10.5f, 10.1f)
+                lineTo(14f, 10.1f)
+                lineTo(11.9f, 13.5f)
+                close()
+            },
+            {
+                // 车座和座管。
+                moveTo(6.9f, 6f)
+                lineTo(10f, 6f)
+                curveTo(11.1f, 6f, 11.1f, 7.6f, 10f, 7.6f)
+                lineTo(9.4f, 7.6f)
+                lineTo(10.3f, 9.7f)
+                lineTo(8.6f, 9.7f)
+                lineTo(7.7f, 7.6f)
+                lineTo(6.9f, 7.6f)
+                curveTo(5.8f, 7.6f, 5.8f, 6f, 6.9f, 6f)
+                close()
+            },
+            {
+                // 车把与前叉。
+                moveTo(14.7f, 4.6f)
+                lineTo(17.8f, 4.6f)
+                curveTo(18.9f, 4.6f, 18.9f, 6.2f, 17.8f, 6.2f)
+                lineTo(15.8f, 6.2f)
+                lineTo(18.3f, 15.1f)
+                curveTo(18.6f, 16.1f, 17f, 16.6f, 16.7f, 15.5f)
+                lineTo(13.9f, 5.6f)
+                quadTo(13.7f, 4.6f, 14.7f, 4.6f)
+                close()
+            },
+        )
     }
 
     /** 铅笔：斜放笔身，笔尖处挖一条斜缝区分笔尖和笔杆。 */

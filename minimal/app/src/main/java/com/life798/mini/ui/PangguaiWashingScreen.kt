@@ -8,6 +8,7 @@ import android.os.Build
 import android.widget.Toast
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -49,6 +50,8 @@ import com.life798.mini.core.laundry.LaundrySession
 import com.life798.mini.core.laundry.LaundryUiLogic
 import com.life798.mini.core.laundry.washerDisplayName
 import com.life798.mini.core.laundry.MerchantContact
+import com.life798.mini.ui.motion.AppMotion
+import com.life798.mini.ui.motion.pressMotion
 import kotlinx.coroutines.delay
 import top.yukonga.miuix.kmp.basic.Button
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
@@ -258,28 +261,37 @@ private fun WashingContent(
                 }
 
                 Spacer(Modifier.height(14.dp))
-                Text(
-                    text = centerMain,
-                    fontSize = if (ended || closed) 24.sp else 30.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = cs.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    text = centerSub,
-                    fontSize = 12.sp,
-                    color = cs.onSurfaceVariantSummary,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
+                DeviceStatusContent(centerMain to centerSub) { (main, sub) ->
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(
+                            text = main,
+                            fontSize = if (ended || closed) 24.sp else 30.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = cs.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = sub,
+                            fontSize = 12.sp,
+                            color = cs.onSurfaceVariantSummary,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
                 Spacer(Modifier.height(12.dp))
+                val animatedProgress by animateFloatAsState(
+                    targetValue = progress ?: 0f,
+                    animationSpec = tween(AppMotion.colorMs),
+                    label = "laundryProgress",
+                )
                 LinearProgressIndicator(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(6.dp),
-                    progress = progress,
+                    progress = animatedProgress,
                 )
             }
         }
@@ -336,6 +348,7 @@ private fun WashingContent(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(56.dp)
+                    .pressMotion(0.96f, enabled = !refreshing)
             ) {
                 Icon(
                     imageVector = MiuixIcons.Refresh,
@@ -369,6 +382,7 @@ private fun WashingContent(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(56.dp)
+                    .pressMotion(0.96f)
             ) {
                 Text(text = if (ended) "已取衣" else "已处理", fontSize = 16.sp)
             }

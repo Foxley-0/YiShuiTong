@@ -1,5 +1,12 @@
 package com.life798.mini.ui
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
@@ -27,6 +34,8 @@ import com.life798.mini.core.laundry.LaundryPhase
 import com.life798.mini.core.laundry.LaundrySession
 import com.life798.mini.core.laundry.washerDisplayName
 import com.life798.mini.ui.devicecard.DeviceIcons
+import com.life798.mini.ui.motion.AppMotion
+import com.life798.mini.ui.motion.pressMotion
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -102,6 +111,7 @@ internal fun PickupBanner(
     Row(
         modifier = modifier
             .fillMaxWidth()
+            .pressMotion(scale = 0.985f)
             .clip(RoundedCornerShape(16.dp))
             .background(container)
             .clickable { onOpen(latest) }
@@ -145,14 +155,23 @@ internal fun PickupBanner(
         Spacer(Modifier.width(10.dp))
 
         Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = if (multi) "${sessions.size} 台洗衣已完成" else "洗衣已完成，请取衣",
-                color = titleColor,
-                fontSize = 14.sp,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
+            AnimatedContent(
+                targetState = if (multi) "${sessions.size} 台洗衣已完成" else "洗衣已完成，请取衣",
+                transitionSpec = {
+                    (fadeIn(tween(AppMotion.fadeInMs)) + slideInVertically(tween(AppMotion.fadeInMs)) { it / 3 }) togetherWith
+                        (fadeOut(tween(AppMotion.fadeOutMs)) + slideOutVertically(tween(AppMotion.fadeOutMs)) { -it / 3 })
+                },
+                label = "pickupCount"
+            ) { title ->
+                Text(
+                    text = title,
+                    color = titleColor,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
             Spacer(Modifier.height(2.dp))
             Text(
                 text = if (multi) {
@@ -174,6 +193,7 @@ internal fun PickupBanner(
         Text(
             text = if (multi) "全部标记已取衣" else "已取衣",
             modifier = Modifier
+                .pressMotion(scale = 0.96f)
                 .clip(RoundedCornerShape(9.dp))
                 .clickable(onClick = onDismissAll)
                 .padding(horizontal = 10.dp, vertical = 7.dp),

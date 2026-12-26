@@ -43,23 +43,24 @@ object UpdateEndpoints {
     }
 
     /**
-     * 立即更新的最终跳转地址。
+     * 应用内下载的正式 APK 地址（严格渠道隔离，永不退回 release pageUrl）。
      *
-     * - Gitee：有 APK 直链直接打开浏览器，**不走 GithubMirror**；没有则打开当前渠道 release 页；
-     * - GitHub：有 APK 先探测镜像（原链优先），全失败退回当前渠道 release 页；
-     * - 不做静默换渠道：Gitee 失败不会改用 GitHub，反之亦然。
+     * - Gitee：只用当前更新信息里的 `info.apkUrl` 原链，不探测镜像；
+     * - GitHub：在原链上跑当前渠道内的 GithubMirror 探测（原链优先），镜像全失败返回 null；
+     * - apkUrl 为空或解析结果非 HTTPS 返回 null，由界面提示失败并允许在当前渠道重试。
      */
     suspend fun downloadTarget(
         channel: UpdateChannel,
         apkUrl: String?,
-        pageUrl: String,
         githubResolve: suspend (String) -> String?,
-    ): String = when (channel) {
-        UpdateChannel.GITEE -> apkUrl?.takeIf { it.isNotBlank() } ?: pageUrl
-        UpdateChannel.GITHUB -> {
-            val apk = apkUrl?.takeIf { it.isNotBlank() }
-            if (apk != null) githubResolve(apk)?.takeIf { it.isNotBlank() } ?: pageUrl else pageUrl
-        }
+    ): String? {
+        val apk = apkUrl?.trim()?.takeIf { it.isNotBlank() } ?: return null
+        if (!isAllowedHttpsUrl(apk)) return null
+        val resolved = when (channel) {
+            UpdateChannel.GITEE -> apk
+            UpdateChannel.GITHUB -> githubResolve(apk)?.trim()?.takeIf { it.isNotBlank() }
+        } ?: return null
+        return resolved.takeIf { isAllowedHttpsUrl(it) }
     }
 }
 

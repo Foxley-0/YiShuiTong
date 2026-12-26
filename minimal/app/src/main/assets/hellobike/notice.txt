@@ -1,0 +1,27 @@
+CaiXiaoTong (财小通) — third-party notices
+
+CaiXiaoTong is distributed under GNU GPL v3.
+A complete GPL v3 copy is included in LICENSE. Provide corresponding source with
+any APK redistribution.
+
+The first-run animations follow the visual behavior, timings and shader
+parameters of ReChronoRain/HyperCeiler's provision module at
+dec72e9f8a08a9a03cbbbfc833f0b37c3418cfef. The implementation uses Compose
+and Android RuntimeShader instead of the upstream activity and Folme code.
+
+Apache-2.0 components and adaptation references:
+- compose-miuix-ui/miuix, including blur, glass, material and icons
+- AndroidX / Jetpack Compose
+- JetBrains Kotlin and kotlinx.coroutines
+- ZXing core
+- Kyant0/AndroidLiquidGlass (glass-effect adaptation reference)
+Individual source headers have been retained. Upstream project links are
+available in the app's About → Open-source projects page.
+
+MaterialKolor (a transitive dependency) is licensed under the MIT License.
+Its license and the Apache-2.0 text are bundled through app/config/aboutlibraries.
+
+CaiXiaoTong is an unofficial personal client for the user's own campus-card account.
+It is not affiliated with the university or the campus-card service provider.
+No account credentials, tokens or actual payment codes are included in source,
+artwork, screenshots, tests or APK assets.

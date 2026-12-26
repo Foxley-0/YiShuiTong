@@ -2,9 +2,11 @@
 <resources>
     <style name="Theme.Life798Mini" parent="android:Theme.Material.Light.NoActionBar">
         <item name="android:windowBackground">@color/window_background</item>
+        <!-- Android 12+ 系统启动窗只留同色背景：透明图标 + 0ms，交接后由应用内覆盖层淡入并从 0 播原 AVD -->
         <item name="android:windowSplashScreenBackground">@color/window_background</item>
-        <item name="android:windowSplashScreenAnimatedIcon">@drawable/splash_icon_animated</item>
-        <item name="android:windowSplashScreenAnimationDuration">480</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/splash_icon_empty</item>
+        <item name="android:windowSplashScreenAnimationDuration">0</item>
+        <!-- API 33+ 从桌面启动时优先用上面的应用内图标，避免回退成桌面默认图标 -->
         <item name="android:windowSplashScreenBehavior">icon_preferred</item>
         <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:navigationBarColor">@android:color/transparent</item>

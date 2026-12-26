@@ -4,18 +4,18 @@ import com.life798.mini.core.DeviceEntry
 import com.life798.mini.core.DevicePrefs
 import com.life798.mini.core.DeviceSession
 import com.life798.mini.core.Platform
-import com.life798.mini.core.laundry.LaundryPhase
 import com.life798.mini.core.laundry.LaundrySession
 import com.life798.mini.core.laundry.washerDisplayName
+import com.life798.mini.hellobike.model.HellobikePhase
+import com.life798.mini.hellobike.model.HellobikeSession
+import com.life798.mini.hellobike.model.HellobikeSettlement
 import com.life798.mini.ui.water.PgWaterState
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
 /**
- * 把三处「设备来源」翻译成 [DeviceCardItem]。
- *
- * 这里是整个卡片系统唯一知道「有 798、有胖乖」的地方；卡片本体和图标都不需要知道。
+ * 把用水、洗衣和骑行会话翻译成 [DeviceCardItem]。骑行只参与当前会话展示。
  *
  * **存储完全没动**：仍然读 `visits_<手机号>` / `pangguai-visits_<手机号>` 那套老 key，
  * 没有新增字段、没有合并 key。平台归属由「这条记录是从哪个 [DevicePrefs] 读出来的」决定，
@@ -60,13 +60,14 @@ class DeviceSource(
     /**
      * 正在使用。
      *
-     * 三个来源并列，谁在用就出谁，顺序按开始时间升序（先开的排前面）。
-     * 洗衣允许同时洗多台，所以这里是一个真正的列表，不是「最多一条」。
+     * 活跃会话按开始时间升序，骑行结束后的待结算记录排在其后。
+     * 所有运行会话都参与常用设备的在用标记，数量限制只在展示层生效。
      */
     fun active(
         hui798Session: DeviceSession?,
         pgWater: PgWaterState?,
         pgLaundry: List<LaundrySession>,
+        bikeSessions: List<HellobikeSession> = emptyList(),
     ): List<DeviceCardItem> = buildList {
         hui798Session?.let { s ->
             add(
@@ -96,20 +97,9 @@ class DeviceSource(
             )
         }
 
-        /*
-         * 洗衣：这里**只出「正在洗」的卡**。
-         *
-         * 「洗完了请取衣」不是「一台设备正在使用」，而是一件待用户处理的待办：
-         * 它不该占主卡的高度、不该参与「谁在用」的排序，更不该把扫码按钮挤掉。
-         * 以前把它塞在这里，`startedAt = null` 又让它排到最前（`?: 0L`），
-         * 结果历史上每一单都变成一张「请取衣」占住前两位 —— 这就是「一堆洗衣卡
-         * 填满主卡」的来源。
-         *
-         * 现在完成态整体交给扫码页的待取件横幅（见 `PickupBanner`），
-         * 主卡只保留真正在跑的设备。`Closed` 依旧不出卡：订单关闭不等于洗完。
-         */
+        // 已完成的洗衣由待取件横幅展示，不占用正在使用的卡位。
         pgLaundry.forEach { s ->
-            if (s.phase == LaundryPhase.Starting || s.phase == LaundryPhase.Running) {
+            if (s.running) {
                 add(
                     DeviceCardItem(
                         platform = Platform.PANGGUAI,
@@ -124,7 +114,9 @@ class DeviceSource(
                 )
             }
         }
-    }.sortedBy { it.startedAt ?: 0L }
+        bikeSessions.forEach { session -> session.toBikeCard()?.let { add(it) } }
+        sortBy { it.at }
+    }
 
     // ------------------------------------------------------------------
 
@@ -198,6 +190,52 @@ class DeviceSource(
         /** 胖乖洗衣机的 NQT 是标准 UUID。 */
         val NQT = Regex("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
     }
+}
+
+/** 「正在使用」卡的卡位上限：运行中的设备卡和底部按钮栏共用这三个位置。 */
+internal const val HOME_CARD_SLOTS = 3
+
+/**
+ * 卡片栏底部的操作行（时钟「最近 7 天」+ 主「开始扫描」按钮）是否显示。
+ *
+ * 0~2 张设备卡时留在卡片栏里，三张占满后整行让位消失。
+ */
+internal fun heroActionsVisible(visibleCards: Int): Boolean = visibleCards < HOME_CARD_SLOTS
+
+/** 同时使用多台洗衣机时，优先让用水、洗衣、骑行各有一个位置。 */
+internal fun List<DeviceCardItem>.homeCards(): List<DeviceCardItem> {
+    if (size <= HOME_CARD_SLOTS) return this
+    val chosen = distinctBy {
+        when (it.kind) {
+            DeviceKind.SHOWER -> DeviceKind.DRINK
+            DeviceKind.WASHER_DONE -> DeviceKind.WASHER
+            else -> it.kind
+        }
+    }.toMutableList()
+    for (item in this) {
+        if (chosen.size == HOME_CARD_SLOTS) break
+        if (item !in chosen) chosen.add(item)
+    }
+    chosen.sortBy { it.at }
+    return chosen
+}
+
+/** 订单状态来自骑行状态机，只有正常骑行的副行需要按秒刷新。 */
+internal fun HellobikeSession.toBikeCard(): DeviceCardItem? {
+    if (dismissible) return null
+    val timing = phase == HellobikePhase.Riding && !temporarilyLocked && temporaryAction == null
+    val pendingAmount = amount?.takeIf {
+        phase == HellobikePhase.Ended && settlement == HellobikeSettlement.Pending && it.isNotBlank()
+    }
+    return DeviceCardItem(
+        platform = null,
+        deviceId = sessionId,
+        kind = DeviceKind.BIKE,
+        title = "哈啰单车",
+        subtitle = if (pendingAmount == null) title else "$title · ¥$pendingAmount",
+        startedAt = startedAtMillis.takeIf { timing },
+        at = if (riding) startedAtMillis ?: attemptedAtMillis else Long.MAX_VALUE,
+    )
 }
 
 /** 最近 7 天用的时间格式：`11-11 21:03`。 */

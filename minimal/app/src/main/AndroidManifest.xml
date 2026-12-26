@@ -9,9 +9,19 @@
     -->
     <uses-sdk tools:overrideLibrary="top.yukonga.miuix.kmp.blur" />
 
+    <queries>
+        <package android:name="com.eg.android.AlipayGphone" />
+        <package android:name="com.unionpay" />
+        <package android:name="com.unionpay.tsmservice" />
+        <package android:name="com.unionpay.tsmservice.mi" />
+        <package android:name="com.huawei.wallet" />
+    </queries>
+
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.CAMERA" />
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <!-- 前台服务保活 + 通知（Android 13 起通知需运行时授权） -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!--
@@ -31,9 +41,14 @@
     <uses-feature
         android:name="android.hardware.camera.autofocus"
         android:required="false" />
+    <uses-feature
+        android:name="android.hardware.location"
+        android:required="false" />
 
 
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <!-- 应用内下载完成后拉起系统安装器（仍需用户在系统界面确认安装） -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
     <application
         android:extractNativeLibs="true"
@@ -67,6 +82,27 @@
             </intent-filter>
         </activity>
 
+        <activity android:name=".LifeUnionPayActivity" android:exported="false"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar"
+            android:configChanges="orientation|screenSize|keyboardHidden|uiMode" />
+        <activity android:name="com.unionpay.UPPayWapActivity" android:exported="false"
+            android:configChanges="orientation|keyboardHidden" android:screenOrientation="portrait"
+            android:windowSoftInputMode="adjustResize" android:theme="@android:style/Theme.Material.Light.NoActionBar" />
+        <activity
+            android:name=".hellobike.HellobikePayReturnActivity"
+            android:exported="true"
+            android:launchMode="singleTop"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="${applicationId}" android:host="hellobike-pay" android:path="/paysign" />
+                <data android:path="/paysign/success" />
+                <data android:path="/paysign/fail" />
+            </intent-filter>
+        </activity>
+
         <!--
           设备状态看护：淋浴 / 洗衣进行时挂一条常驻通知，每分钟核对设备还在不在出水。
           specialUse 是唯一对得上的类型 —— 它既不是定位也不是通话，
@@ -86,6 +122,17 @@
         <receiver
             android:name=".core.NotifyAckReceiver"
             android:exported="false" />
+
+        <!-- 应用内更新 APK 共享给系统安装器：只暴露私有 filesDir/updates/ -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/update_file_paths" />
+        </provider>
     </application>
 
 </manifest>

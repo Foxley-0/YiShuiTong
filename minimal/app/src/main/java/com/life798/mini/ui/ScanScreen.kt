@@ -1,22 +1,21 @@
 package com.life798.mini.ui
 
+import androidx.compose.animation.AnimatedVisibility
 import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -27,6 +26,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -40,22 +40,27 @@ import com.life798.mini.core.Platform
 import com.life798.mini.core.UiPrefs
 import com.life798.mini.core.laundry.LaundrySession
 import com.life798.mini.core.water.PangguaiWaterStore
+import com.life798.mini.hellobike.model.HellobikeSession
 import com.life798.mini.scan.WxQrEngine
 import com.life798.mini.ui.devicecard.DeviceCardItem
 import com.life798.mini.ui.devicecard.DeviceIcons
 import com.life798.mini.ui.devicecard.DeviceKind
 import com.life798.mini.ui.devicecard.DeviceSource
 import com.life798.mini.ui.water.PgWaterState
+import com.life798.mini.ui.motion.AppMotion
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import top.yukonga.miuix.kmp.basic.Button
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.IconButton
+import top.yukonga.miuix.kmp.basic.MiuixScrollBehavior
 import top.yukonga.miuix.kmp.basic.Surface
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.basic.TextField
+import top.yukonga.miuix.kmp.basic.TopAppBar
+import top.yukonga.miuix.kmp.basic.rememberTopAppBarState
 import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.extended.ChevronForward
 import top.yukonga.miuix.kmp.icon.extended.Close
@@ -78,13 +83,18 @@ enum class ScanTarget {
 
     /** 胖乖饮水机 / 淋浴（SN）。 */
     PANGGUAI_WATER,
+
+    /** 哈啰单车（c3x.me 车辆链接）。 */
+    HELLOBIKE,
 }
 
 /**
  * 扫描 tab 首页：入口卡、待取衣横幅、常用设备、洗衣记录入口。
  *
- * 相机和识别**不在这里**：点「开始扫描」由 MainActivity push 全屏二级路由 SCAN_CAPTURE，
+ * 点击空闲卡、或卡片栏底部的「开始扫描」胶囊按钮打开全屏路由 SCAN_CAPTURE，
  * 进入 [ScanCaptureScreen] 后才申请权限并自动开相机；首页只负责预热模型和展示。
+ * 卡片栏底部同时保留时钟圆钮（打开「最近 7 天」抽屉），两者和设备卡共用 3 个卡位，
+ * 三台设备占满后整行让位消失。
  */
 @Composable
 fun ScanScreen(
@@ -95,7 +105,10 @@ fun ScanScreen(
     pgWater: PgWaterState? = null,
     /** 胖乖洗衣的运行态，允许同时多台 */
     pgLaundry: List<LaundrySession> = emptyList(),
-    /** 点任意一张设备卡：去哪一页由调用方按平台 + 类型决定 */
+    /** 仅显示当前哈啰账号下仍需处理的会话，按会话号进入详情。 */
+    bikeSessions: List<HellobikeSession> = emptyList(),
+    onOpenBike: (sessionId: String) -> Unit = {},
+    /** 用水、洗衣设备由调用方按平台和类型分流。 */
     onOpenDevice: (DeviceCardItem) -> Unit = {},
     /** 点待取件横幅：进洗衣状态页（多台时是最近完成的那台） */
     onOpenPickup: (LaundrySession) -> Unit = {},
@@ -107,6 +120,10 @@ fun ScanScreen(
     bottomInset: Dp = 0.dp,
     /** 点重要提示条上的「去登录」：由调用方决定去添加账号页还是先切平台 */
     onFixAccount: (Platform) -> Unit = {},
+    /** 哈啰登录态：未登录/失效时由 NoticeCenter 统一出提醒条 */
+    bikeConnected: Boolean = false,
+    bikeExpired: Boolean = false,
+    onOpenBikeLogin: () -> Unit = {},
 ) {
     val context = LocalContext.current
 
@@ -135,8 +152,10 @@ fun ScanScreen(
     }
 
     /** 某个条目属于哪个仓库 —— 改完要写回它自己的 key。 */
-    fun prefsOf(item: DeviceCardItem): DevicePrefs =
-        if (item.platform == Platform.PANGGUAI) pgPrefs else huiPrefs
+    fun prefsOf(item: DeviceCardItem): DevicePrefs = when (requireNotNull(item.platform)) {
+        Platform.PANGGUAI -> pgPrefs
+        Platform.HUI798 -> huiPrefs
+    }
 
     var showRecent by remember { mutableStateOf(false) }
     val favorites = remember(source) { source.favorites() }
@@ -144,11 +163,11 @@ fun ScanScreen(
         if (showRecent) source.recent() else emptyList()
     }
 
-    /**
-     * 卡片里要展示的设备：三个来源并列 —— 798 会话、胖乖水、胖乖洗衣。
-     */
-    val activeDevices = remember(source, state.session, pgWater, pgLaundry) {
-        source.active(state.session, pgWater, pgLaundry)
+    val activeDevices = remember(source, state.session, pgWater, pgLaundry, bikeSessions) {
+        source.active(state.session, pgWater, pgLaundry, bikeSessions)
+    }
+    val activeKeys = remember(activeDevices) {
+        activeDevices.mapTo(mutableSetOf()) { it.key }
     }
 
     // 洗完了要取衣：它是一件待办，不是「正在使用的设备」，所以独立成一条横幅。
@@ -187,64 +206,96 @@ fun ScanScreen(
 
     LaunchedEffect(Unit) { onEnter() }
 
-    Box(modifier = Modifier.fillMaxSize()) {
-        val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    // 和「用量」「设置」两页同一套大标题栏：高度、字号、滚动收起都保持一致。
+    val scrollBehavior = MiuixScrollBehavior(rememberTopAppBarState())
 
-        Column(
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MiuixTheme.colorScheme.background)
+    ) {
+        TopAppBar(
+            title = "扫描",
+            largeTitle = "扫描",
+            color = Color.Transparent,
+            scrollBehavior = scrollBehavior
+        )
+
+        // 重要情况提示条：凭证失效、未登录这类会让主流程失效的状态，
+        // 统一由 NoticeCenter 从账号状态派生，这里只负责摆位置。
+        val notices = buildNotices(
+            state = state,
+            onFix = onFixAccount,
+            isLoginDismissed = { it in loginDismissed },
+            onLoginClick = { loginDialogPlatform = it },
+            bikeConnected = bikeConnected,
+            bikeExpired = bikeExpired,
+            onBikeLogin = onOpenBikeLogin,
+        )
+        // 主卡和常用设备共用页面滚动，三卡、大字体和提示横幅同时出现时仍可操作。
+        LazyColumn(
             modifier = Modifier
-                .fillMaxSize()
-                .background(MiuixTheme.colorScheme.background)
-                .padding(top = statusTop)
+                .weight(1f)
+                .fillMaxWidth()
+                .nestedScroll(scrollBehavior.nestedScrollConnection),
+            contentPadding = PaddingValues(bottom = bottomInset + 12.dp),
         ) {
-            PageTop()
+            item(key = "active-devices") {
+                Column {
+                    // 大标题下的说明小字：跟着业务更新，把哈啰单车也写进来。
+                    Text(
+                        text = "扫码用水、洗衣，或扫哈啰单车开始骑行",
+                        modifier = Modifier.padding(start = 26.dp, end = 16.dp, top = 2.dp),
+                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                        fontSize = 13.sp,
+                        lineHeight = 19.sp,
+                    )
 
-            // 重要情况提示条：凭证失效、未登录这类会让主流程失效的状态，
-            // 统一由 NoticeCenter 从账号状态派生，这里只负责摆位置。
-            val notices = buildNotices(
-                state = state,
-                onFix = onFixAccount,
-                isLoginDismissed = { it in loginDismissed },
-                onLoginClick = { loginDialogPlatform = it },
-            )
-            if (notices.isNotEmpty() || showNotifyBanner) {
-                Column(
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    NoticeStack(notices = notices)
-                    if (showNotifyBanner) {
-                        NotifyPermissionBanner(onClick = { showNotifyDialog = true })
+                    AnimatedVisibility(
+                        visible = notices.isNotEmpty() || showNotifyBanner,
+                        enter = AppMotion.enter,
+                        exit = AppMotion.exit
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            NoticeStack(notices = notices)
+                            if (showNotifyBanner) {
+                                NotifyPermissionBanner(onClick = { showNotifyDialog = true })
+                            }
+                        }
+                    }
+
+                    Spacer(Modifier.height(if (notices.isEmpty() && !showNotifyBanner) 16.dp else 8.dp))
+
+                    HeroCard(
+                        devices = activeDevices,
+                        enabled = !managing,
+                        onStartScan = onStartScan,
+                        onOpenRecent = { showRecent = true },
+                        onOpenDevice = { item ->
+                            if (item.kind == DeviceKind.BIKE) onOpenBike(item.deviceId) else onOpenDevice(item)
+                        },
+                    )
+
+                    AnimatedVisibility(
+                        visible = pickup.isNotEmpty(),
+                        enter = AppMotion.enter,
+                        exit = AppMotion.exit
+                    ) {
+                        PickupBanner(
+                            sessions = pickup,
+                            onOpen = onOpenPickup,
+                            onDismissAll = onDismissPickup,
+                            modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp)
+                        )
                     }
                 }
             }
-
-            // 页头到卡片 52dp：这段留白是整页的呼吸区；有提示条时收到 14dp。
-            Spacer(Modifier.height(if (notices.isEmpty() && !showNotifyBanner) 52.dp else 14.dp))
-
-            HeroCard(
-                devices = activeDevices,
-                enabled = !managing,
-                onStartScan = onStartScan,
-                onOpenRecent = { showRecent = true },
-                onOpenDevice = onOpenDevice
-            )
-
-            if (pickup.isNotEmpty()) {
-                Spacer(Modifier.height(12.dp))
-                PickupBanner(
-                    sessions = pickup,
-                    onOpen = onOpenPickup,
-                    onDismissAll = onDismissPickup,
-                    modifier = Modifier.padding(horizontal = 16.dp)
-                )
-            }
-
-            DeviceSection(
+            deviceSection(
                 favorites = favorites,
-                activeKeys = activeDevices
-                    .filter { it.kind != DeviceKind.WASHER_DONE }
-                    .map { it.key }
-                    .toSet(),
+                activeKeys = activeKeys,
                 managing = managing,
                 selected = selected,
                 onPick = onOpenDevice,
@@ -274,8 +325,7 @@ fun ScanScreen(
                     Toast.makeText(context, "已移出 $count 台设备", Toast.LENGTH_SHORT).show()
                 },
                 onOpenLaundryHistory = onOpenLaundryHistory,
-                bottomInset = bottomInset,
-                modifier = Modifier.weight(1f)
+                onAddDevice = { showRecent = true },
             )
         }
     }
@@ -287,7 +337,7 @@ fun ScanScreen(
 
     OverlayBottomSheet(
         show = showRecent,
-        title = "最近 7 天",
+        title = "添加设备 · 最近 7 天",
         backgroundColor = MiuixTheme.colorScheme.surfaceContainer,
         endAction = {
             IconButton(onClick = { showRecent = false }) {
@@ -303,10 +353,12 @@ fun ScanScreen(
     ) {
         RecentSheetContent(
             recent = recent,
-            favoriteKeys = favorites.map { it.key }.toSet(),
+            favoriteKeys = remember(favorites) { favorites.mapTo(mutableSetOf()) { it.key } },
             listHeight = sheetListHeight,
             onPick = { item ->
                 showRecent = false
+                managing = false
+                selected = emptySet()
                 onOpenDevice(item)
             },
             onAdd = { item ->

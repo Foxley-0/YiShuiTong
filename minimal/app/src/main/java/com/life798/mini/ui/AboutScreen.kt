@@ -1,5 +1,8 @@
 package com.life798.mini.ui
 
+import com.life798.mini.ui.motion.AppMotion
+import com.life798.mini.ui.motion.pressMotion
+
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -21,6 +24,9 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -145,7 +151,7 @@ fun AboutPage(
     Scaffold(
         topBar = {
             SmallTopAppBar(
-                navigationIcon = { onBack?.let { IconButton(onClick = it) { Icon(MiuixIcons.Back, "返回") } } },
+                navigationIcon = { onBack?.let { IconButton(onClick = it, modifier = Modifier.pressMotion(scale = 0.94f)) { Icon(MiuixIcons.Back, "返回") } } },
                 title = stringResource(R.string.about_tab),
                 scrollBehavior = topAppBarScrollBehavior,
                 color = if (collapsed) surface else Color.Transparent,
@@ -278,6 +284,7 @@ fun AboutPage(
                             Card(modifier = Modifier.fillMaxWidth()) {
                                 ArrowPreference(
                                     title = stringResource(R.string.about_source_code),
+                                    modifier = Modifier.pressMotion(scale = 0.985f),
                                     endActions = {
                                         Text(
                                             text = stringResource(R.string.source_repository),
@@ -289,11 +296,13 @@ fun AboutPage(
                                 )
                                 ArrowPreference(
                                     title = stringResource(R.string.about_references),
+                                    modifier = Modifier.pressMotion(scale = 0.985f),
                                     onClick = onOpenReferences,
                                 )
                                 // 检查更新：右侧显示当前状态，点击触发一次手动检查
                                 ArrowPreference(
                                     title = stringResource(R.string.about_check_update),
+                                    modifier = Modifier.pressMotion(scale = 0.985f),
                                     endActions = {
                                         Text(
                                             text = when {
@@ -381,10 +390,16 @@ private fun UpdateChannelRow(
     onClick: () -> Unit,
 ) {
     val cs = MiuixTheme.colorScheme
+    val selectedColor by animateColorAsState(
+        targetValue = if (selected) cs.primary else cs.surfaceContainer,
+        animationSpec = tween(AppMotion.colorMs),
+        label = "updateChannelSelection",
+    )
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = 56.dp)
+            .pressMotion(scale = 0.985f)
             .selectable(
                 selected = selected,
                 role = Role.RadioButton,
@@ -414,13 +429,8 @@ private fun UpdateChannelRow(
             modifier = Modifier
                 .size(24.dp)
                 .clip(CircleShape)
-                .then(
-                    if (selected) {
-                        Modifier.background(cs.primary)
-                    } else {
-                        Modifier.border(1.8.dp, cs.onSurfaceVariantSummary.copy(alpha = 0.35f), CircleShape)
-                    }
-                ),
+                .background(selectedColor)
+                .then(if (!selected) Modifier.border(1.8.dp, cs.onSurfaceVariantSummary.copy(alpha = 0.35f), CircleShape) else Modifier),
             contentAlignment = Alignment.Center,
         ) {
             if (selected) {

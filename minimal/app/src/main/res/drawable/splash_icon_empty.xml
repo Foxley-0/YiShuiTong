@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Android 12+ 系统启动窗只保留纯背景：这里给一个尺寸明确（288dp）的透明 vector，
+  配合 themes 里 windowSplashScreenAnimationDuration=0，系统启动窗不再播放图标动画，
+  避免系统/桌面图标出现在启动窗里。应用内覆盖层再从头播放原 splash_icon_animated。
+-->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="288dp"
+    android:height="288dp"
+    android:viewportWidth="288"
+    android:viewportHeight="288">
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M0,0h288v288h-288z" />
+</vector>

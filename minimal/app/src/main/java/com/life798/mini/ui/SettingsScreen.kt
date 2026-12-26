@@ -1,5 +1,8 @@
 package com.life798.mini.ui
 
+import com.life798.mini.ui.motion.AppMotion
+import com.life798.mini.ui.motion.pressMotion
+
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -8,8 +11,10 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -22,6 +27,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.life798.mini.core.Platform
+import com.life798.mini.hellobike.core.HellobikeViewModel
 import top.yukonga.miuix.kmp.basic.Button
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Card
@@ -38,11 +44,12 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.utils.overScrollVertical
 
 /**
- * 设置页：两个平台的账号 + 通用入口。
+ * 设置页：三个独立账号、骑行卡分区和通用入口。
  *
- * 账号区是两张并列的卡片，各自独立显示状态、独立操作：
+ * 账号区是三张并列的卡片，各自独立显示状态、独立操作：
  * - 已登录 → 退出登录
- * - 未登录 / 已失效 → 登录（进入添加账号页，不回首登页）
+ * - 未登录 → 登录
+ * - 已失效 → 重新登录
  */
 @Composable
 fun SettingsScreen(
@@ -53,9 +60,16 @@ fun SettingsScreen(
     onOpenBillData: () -> Unit,
     onAddAccount: (Platform) -> Unit,
     onLogout: (Platform) -> Unit,
+    bikeModel: HellobikeViewModel,
+    onOpenBikeCards: () -> Unit,
+    onOpenBikeLogin: () -> Unit,
 ) {
     var logoutTarget by remember { mutableStateOf<Platform?>(null) }
+    var showBikeLogoutDialog by remember { mutableStateOf(false) }
     var showNotifyDialog by remember { mutableStateOf(false) }
+    val bikeState by bikeModel.state.collectAsState()
+    val bikeConnection by bikeModel.accountConnection.collectAsState()
+    val bikeCards by bikeModel.cards.state.collectAsState()
     val scrollBehavior = MiuixScrollBehavior(rememberTopAppBarState())
     val context = LocalContext.current
     val notifyEnabled = rememberNotificationsEnabled()
@@ -83,7 +97,7 @@ fun SettingsScreen(
         ) {
             item {
                 SmallTitle(text = "账号", modifier = Modifier.fillMaxWidth())
-                Card(modifier = Modifier.fillMaxWidth()) {
+                Card(modifier = Modifier.fillMaxWidth().animateContentSize(AppMotion.layout())) {
                     AccountCard(
                         account = state.account(Platform.HUI798),
                         onLogin = { onAddAccount(Platform.HUI798) },
@@ -95,14 +109,34 @@ fun SettingsScreen(
                         onLogin = { onAddAccount(Platform.PANGGUAI) },
                         onLogout = { logoutTarget = Platform.PANGGUAI },
                     )
+                    HorizontalDivider()
+                    HellobikeAccountCard(
+                        state = bikeState,
+                        connection = bikeConnection,
+                        onLogin = onOpenBikeLogin,
+                        onRetryRestore = bikeModel::retryRestore,
+                        onLogout = { showBikeLogoutDialog = true },
+                    )
                 }
 
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    text = "两个账号独立登录、独立存储，互不影响。",
+                    text = "三个账号分别保存，登录和订单状态互不影响。",
                     fontSize = 12.sp,
                     color = MiuixTheme.colorScheme.onSurfaceSecondary,
                 )
+
+                Spacer(Modifier.height(16.dp))
+
+                SmallTitle(text = "骑行卡", modifier = Modifier.fillMaxWidth())
+                Card(modifier = Modifier.fillMaxWidth()) {
+                    ArrowPreference(
+                        title = "我的骑行卡",
+                        summary = if (bikeState.connected) "查看已开通的骑行卡和购卡记录" else "登录哈啰账号后查看骑行卡",
+                        modifier = Modifier.pressMotion(scale = 0.985f),
+                        onClick = if (bikeState.connected) onOpenBikeCards else onOpenBikeLogin,
+                    )
+                }
 
                 Spacer(Modifier.height(16.dp))
 
@@ -111,18 +145,21 @@ fun SettingsScreen(
                     ArrowPreference(
                         title = "账单数据",
                         summary = "导出备份、从文件恢复（按手机号校验）",
+                        modifier = Modifier.pressMotion(scale = 0.985f),
                         onClick = onOpenBillData
                     )
                     HorizontalDivider()
                     ArrowPreference(
                         title = "外观",
                         summary = "深浅模式、配色与底栏样式",
+                        modifier = Modifier.pressMotion(scale = 0.985f),
                         onClick = onOpenAppearance
                     )
                     HorizontalDivider()
                     ArrowPreference(
                         title = "通知权限",
                         summary = if (notifyEnabled) "已开启" else "未开启，点击前往系统设置开启",
+                        modifier = Modifier.pressMotion(scale = 0.985f),
                         onClick = {
                             if (notifyEnabled) {
                                 openNotificationSettings(context)
@@ -135,6 +172,7 @@ fun SettingsScreen(
                     ArrowPreference(
                         title = "关于",
                         summary = "版本信息与开源许可",
+                        modifier = Modifier.pressMotion(scale = 0.985f),
                         onClick = onOpenAbout
                     )
                 }
@@ -151,6 +189,48 @@ fun SettingsScreen(
                 },
                 onDismissRequest = { showNotifyDialog = false },
             )
+        }
+
+        if (showBikeLogoutDialog) {
+            val hasRidingSession = bikeState.sessions.any { it.riding }
+            val hasPendingRide = bikeState.sessions.any { !it.dismissible }
+            val hasPendingCardPayment = bikeCards.purchase?.let { !it.paid || it.attempt != null } == true
+            val hasUnconfirmedPayment = hasPendingRide || hasPendingCardPayment
+            val summary = when {
+                hasRidingSession -> "当前有进行中的骑行，请先完成还车和结算后再退出哈啰账号。"
+                hasUnconfirmedPayment -> "退出将清除本机订单与支付记录，如已扣款请重新登录后核对。"
+                else -> "退出后会清除本机保存的哈啰登录凭据。"
+            }
+            OverlayDialog(
+                show = true,
+                title = "确定退出哈啰单车吗？",
+                summary = summary,
+                onDismissRequest = { showBikeLogoutDialog = false },
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    TextButton(
+                        text = "取消",
+                        onClick = { showBikeLogoutDialog = false },
+                        modifier = Modifier.weight(1f).pressMotion(scale = 0.96f),
+                    )
+                    Button(
+                        enabled = !hasRidingSession && !bikeState.accountBusy,
+                        onClick = {
+                            if (bikeModel.removeAccount()) showBikeLogoutDialog = false
+                        },
+                        colors = ButtonDefaults.buttonColors(
+                            color = MiuixTheme.colorScheme.error,
+                            contentColor = MiuixTheme.colorScheme.onError,
+                        ),
+                        modifier = Modifier.weight(1f).pressMotion(scale = 0.96f, enabled = !hasRidingSession && !bikeState.accountBusy),
+                    ) {
+                        Text(if (bikeState.accountBusy) "退出中…" else "退出登录")
+                    }
+                }
+            }
         }
 
         // 退出确认：只退当前选中的平台，文案里带平台名，避免误以为两个都退
@@ -173,7 +253,7 @@ fun SettingsScreen(
                     TextButton(
                         text = "取消",
                         onClick = { logoutTarget = null },
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.weight(1f).pressMotion(scale = 0.96f)
                     )
                     Button(
                         onClick = {
@@ -184,7 +264,7 @@ fun SettingsScreen(
                             color = MiuixTheme.colorScheme.error,
                             contentColor = MiuixTheme.colorScheme.onError
                         ),
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.weight(1f).pressMotion(scale = 0.96f)
                     ) {
                         Text("确定")
                     }

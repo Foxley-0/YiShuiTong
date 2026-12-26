@@ -1,5 +1,12 @@
 package com.life798.mini.ui
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -21,6 +28,7 @@ import androidx.compose.ui.unit.sp
 import com.life798.mini.core.Platform
 import com.life798.mini.core.SessionState
 import com.life798.mini.ui.devicecard.DeviceIcons
+import com.life798.mini.ui.motion.AppMotion
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.Surface
 import top.yukonga.miuix.kmp.basic.Text
@@ -63,6 +71,9 @@ fun buildNotices(
     onFix: (Platform) -> Unit,
     isLoginDismissed: (Platform) -> Boolean = { false },
     onLoginClick: ((Platform) -> Unit)? = null,
+    bikeConnected: Boolean = false,
+    bikeExpired: Boolean = false,
+    onBikeLogin: () -> Unit = {},
 ): List<AppNotice> {
     val out = ArrayList<AppNotice>(2)
     val onEmptyClick: (Platform) -> Unit = { onLoginClick?.invoke(it) ?: onFix(it) }
@@ -118,6 +129,24 @@ fun buildNotices(
         SessionState.ACTIVE -> Unit
     }
 
+    // 哈啰与 798/胖乖同区域、同样式。只在未登录或已失效时出现，登录成功后自动消失。
+    when {
+        bikeExpired -> out += AppNotice(
+            id = "auth.hellobike.expired",
+            level = NoticeLevel.ERROR,
+            text = "哈啰登录已失效，请重新登录",
+            actionLabel = "去登录",
+            onAction = onBikeLogin,
+        )
+        !bikeConnected -> out += AppNotice(
+            id = "auth.hellobike.empty",
+            level = NoticeLevel.WARN,
+            text = "哈啰未登录，无法使用骑行服务",
+            actionLabel = "去登录",
+            onAction = onBikeLogin,
+        )
+    }
+
     return out
 }
 
@@ -137,21 +166,39 @@ fun NoticeStack(
 ) {
     if (notices.isEmpty()) return
 
-    Column(
+    val actionsById = notices.associateBy(AppNotice::id)
+    AnimatedContent(
+        targetState = notices.map { it.id to it.text },
         modifier = modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        notices.take(MAX_VISIBLE).forEach { notice ->
-            NoticeRow(notice)
-        }
-        val rest = notices.size - MAX_VISIBLE
-        if (rest > 0) {
-            Text(
-                text = "还有 $rest 条重要提示",
-                fontSize = 12.sp,
-                color = MiuixTheme.colorScheme.onSurfaceSecondary,
-                modifier = Modifier.padding(start = 12.dp),
-            )
+        transitionSpec = {
+            (fadeIn(tween(AppMotion.fadeInMs)) + slideInVertically(tween(AppMotion.fadeInMs)) { it / 8 }) togetherWith
+                (fadeOut(tween(AppMotion.fadeOutMs)) + slideOutVertically(tween(AppMotion.fadeOutMs)) { -it / 8 })
+        },
+        label = "noticeStack"
+    ) { visibleNotices ->
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            visibleNotices.take(MAX_VISIBLE).forEach { (id, text) ->
+                val notice = actionsById[id] ?: AppNotice(
+                    id = id,
+                    level = NoticeLevel.WARN,
+                    text = text,
+                    actionLabel = "",
+                    onAction = {},
+                )
+                NoticeRow(notice.copy(text = text))
+            }
+            val rest = visibleNotices.size - MAX_VISIBLE
+            if (rest > 0) {
+                Text(
+                    text = "还有 $rest 条重要提示",
+                    fontSize = 12.sp,
+                    color = MiuixTheme.colorScheme.onSurfaceSecondary,
+                    modifier = Modifier.padding(start = 12.dp),
+                )
+            }
         }
     }
 }
@@ -200,19 +247,21 @@ private fun NoticeRow(notice: AppNotice) {
                 modifier = Modifier.weight(1f),
             )
             Spacer(Modifier.width(8.dp))
-            Text(
-                text = notice.actionLabel,
-                color = accent,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.Medium,
-                maxLines = 1,
-            )
-            Icon(
-                imageVector = MiuixIcons.ChevronForward,
-                contentDescription = null,
-                modifier = Modifier.size(11.dp),
-                tint = accent,
-            )
+            if (notice.actionLabel.isNotBlank()) {
+                Text(
+                    text = notice.actionLabel,
+                    color = accent,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                )
+                Icon(
+                    imageVector = MiuixIcons.ChevronForward,
+                    contentDescription = null,
+                    modifier = Modifier.size(11.dp),
+                    tint = accent,
+                )
+            }
         }
     }
 }

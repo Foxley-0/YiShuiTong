@@ -1,8 +1,12 @@
 package com.life798.mini.ui
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -14,6 +18,11 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.background
 import androidx.compose.ui.draw.clip
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -24,6 +33,8 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -60,6 +71,7 @@ fun showerAccent(): Color {
 fun DailyUsageChart(
     drink: List<UsagePoint>,
     shower: List<UsagePoint>,
+    animationKey: Int = 0,
     modifier: Modifier = Modifier,
 ) {
     val cs = MiuixTheme.colorScheme
@@ -69,6 +81,14 @@ fun DailyUsageChart(
     val summary = cs.onSurfaceVariantSummary
 
     val count = drink.size
+    // Lazy item saveable state keeps the first reveal from replaying after scrolling away.
+    var hasRevealed by rememberSaveable(animationKey) { mutableStateOf(false) }
+    LaunchedEffect(animationKey) { hasRevealed = true }
+    val reveal by animateFloatAsState(
+        targetValue = if (hasRevealed) 1f else 0f,
+        animationSpec = tween(durationMillis = 400),
+        label = "usage-chart-reveal"
+    )
     // 轴顶取「两类各自单日峰值的较大者」。
     // 合并两个平台后两类的量级可能差好几倍（饮水每月八九十升、淋浴只有十几升），
     // 若按「两类之和」定轴顶，小的那条会整条贴到底边、和网格线挤在一起，两条线分不开。
@@ -90,7 +110,15 @@ fun DailyUsageChart(
             return@Column
         }
 
-        Canvas(Modifier.fillMaxWidth().height(150.dp)) {
+        Canvas(
+            Modifier
+                .fillMaxWidth()
+                .height(150.dp)
+                .graphicsLayer {
+                    scaleX = reveal
+                    transformOrigin = TransformOrigin(0f, 0.5f)
+                }
+        ) {
             val chartTop = 8.dp.toPx()
             val chartHeight = size.height - chartTop
             val step = if (count == 1) 0f else size.width / (count - 1)
@@ -150,16 +178,15 @@ fun DailyUsageChart(
             drawSeries(drink, drinkColor, 0.22f)
         }
 
-        Row(
+        FlowRow(
             Modifier.fillMaxWidth().padding(top = 8.dp),
-            verticalAlignment = Alignment.CenterVertically
+            horizontalArrangement = Arrangement.spacedBy(16.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             // 图例带上各自的月合计：既代替了原来右上角那个「最高」，
             // 也让「图上的线」和「汇总卡里的数」能一眼对上。
             LegendDot(drinkColor, "饮水", drink.sumOf { it.liters })
-            Spacer(Modifier.width(16.dp))
             LegendDot(showerColor, "淋浴", shower.sumOf { it.liters })
-            Spacer(Modifier.weight(1f))
         }
 
         Row(Modifier.fillMaxWidth().padding(top = 4.dp)) {

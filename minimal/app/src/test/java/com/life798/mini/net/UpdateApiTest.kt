@@ -148,49 +148,68 @@ class UpdateApiTest {
         var mirrored = false
         val target = UpdateEndpoints.downloadTarget(
             channel = UpdateChannel.GITEE,
-            apkUrl = "https://gitee.com/x/release.apk",
-            pageUrl = "https://gitee.com/Foxley/YiShuiTong/releases/tag/v2.6.1",
+            apkUrl = "https://gitee.com/x/yishuitong-v2.6.1-release.apk",
             githubResolve = { mirrored = true; "https://mirror/x" },
         )
-        assertEquals("https://gitee.com/x/release.apk", target)
+        assertEquals("https://gitee.com/x/yishuitong-v2.6.1-release.apk", target)
         assertTrue(!mirrored)
     }
 
     @Test
-    fun downloadTarget_githubUsesMirror_thenFallsBackToGithubPage() = runBlocking {
+    fun downloadTarget_githubUsesMirror_neverFallsBackToPageOrCrossChannel() = runBlocking {
         val mirrored = UpdateEndpoints.downloadTarget(
             channel = UpdateChannel.GITHUB,
-            apkUrl = "https://github.com/x/release.apk",
-            pageUrl = "https://github.com/Foxley-0/YiShuiTong/releases/tag/v2.6.1",
-            githubResolve = { "https://mirror/$it" },
+            apkUrl = "https://github.com/Foxley-0/YiShuiTong/releases/download/v2.6.1/yishuitong-v2.6.1-release.apk",
+            githubResolve = { "https://mirror.example/$it" },
         )
-        assertEquals("https://mirror/https://github.com/x/release.apk", mirrored)
+        assertEquals(
+            "https://mirror.example/https://github.com/Foxley-0/YiShuiTong/releases/download/v2.6.1/yishuitong-v2.6.1-release.apk",
+            mirrored,
+        )
 
-        val fallback = UpdateEndpoints.downloadTarget(
+        // 镜像全失败：返回 null，绝不退回 release pageUrl，也不跨渠道改用 Gitee
+        val mirrorFailed = UpdateEndpoints.downloadTarget(
             channel = UpdateChannel.GITHUB,
-            apkUrl = "https://github.com/x/release.apk",
-            pageUrl = "https://github.com/Foxley-0/YiShuiTong/releases/tag/v2.6.1",
+            apkUrl = "https://github.com/Foxley-0/YiShuiTong/releases/download/v2.6.1/yishuitong-v2.6.1-release.apk",
             githubResolve = { null },
         )
-        assertEquals("https://github.com/Foxley-0/YiShuiTong/releases/tag/v2.6.1", fallback)
+        assertNull(mirrorFailed)
 
         val noApk = UpdateEndpoints.downloadTarget(
             channel = UpdateChannel.GITHUB,
             apkUrl = null,
-            pageUrl = "https://github.com/Foxley-0/YiShuiTong/releases/tag/v2.6.1",
-            githubResolve = { error("不应探测镜像") },
+            githubResolve = { error("无正式 APK 时不应探测镜像") },
         )
-        assertEquals("https://github.com/Foxley-0/YiShuiTong/releases/tag/v2.6.1", noApk)
+        assertNull(noApk)
     }
 
     @Test
-    fun downloadTarget_giteeNoApk_opensGiteePage() = runBlocking {
+    fun downloadTarget_giteeNoApk_returnsNull_neverUsesPageOrMirror() = runBlocking {
+        var called = false
         val target = UpdateEndpoints.downloadTarget(
             channel = UpdateChannel.GITEE,
             apkUrl = null,
-            pageUrl = "https://gitee.com/Foxley/YiShuiTong/releases/tag/v2.6.1",
-            githubResolve = { error("不应探测镜像") },
+            githubResolve = { called = true; "https://mirror/$it" },
         )
-        assertEquals("https://gitee.com/Foxley/YiShuiTong/releases/tag/v2.6.1", target)
+        assertNull(target)
+        assertTrue(!called)
+    }
+
+    @Test
+    fun downloadTarget_rejectsNonHttpsOrBlankMirrorResult() = runBlocking {
+        assertNull(
+            UpdateEndpoints.downloadTarget(
+                channel = UpdateChannel.GITEE,
+                apkUrl = "http://gitee.com/Foxley/YiShuiTong/releases/download/v2.6.1/yishuitong-v2.6.1-release.apk",
+                githubResolve = { error("不应探测镜像") },
+            )
+        )
+        assertNull(
+            UpdateEndpoints.downloadTarget(
+                channel = UpdateChannel.GITHUB,
+                apkUrl = "https://github.com/Foxley-0/YiShuiTong/releases/download/v2.6.1/yishuitong-v2.6.1-release.apk",
+                githubResolve = { "http://insecure-mirror/x.apk" },
+            )
+        )
     }
 }

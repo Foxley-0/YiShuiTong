@@ -67,7 +67,7 @@ internal class MainTabsPagerState(
         val scrollPixels = distanceInPages * pageSize
         // 相邻页 300ms，跨两页 300ms，三页 400ms —— 距离越远给的时间略多一点，
         // 但不要让用户等出「卡住」的感觉
-        val duration = 100 * abs(targetPage - pagerState.currentPage).coerceAtLeast(2) + 100
+        val duration = 280 + 40 * (abs(targetPage - pagerState.currentPage) - 1).coerceAtLeast(0)
 
         navJob = coroutineScope.launch {
             val currentJob = coroutineContext.job

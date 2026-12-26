@@ -2,6 +2,14 @@ package com.life798.mini.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -156,7 +164,7 @@ fun UsageScreen(
 
     var year by rememberSaveable { mutableIntStateOf(LocalDate.now().year) }
     var month by rememberSaveable { mutableIntStateOf(LocalDate.now().monthValue) }
-    var showPicker by remember { mutableStateOf(false) }
+    var showPicker by remember(store, revision) { mutableStateOf(false) }
 
     // 一天只同步一次：账单是按天产生的，反复切进切出用量页没必要每次都打服务端。
     // 跨过零点 syncedToday() 自然变 false，第二天第一次进来会再拉一遍。
@@ -179,15 +187,13 @@ fun UsageScreen(
 
     // 当前选中的年月可能没有账单（比如刚跨月、或者同步前是空的），
     // 自动落到最近一个有记录的月份，避免进来就看到空白
-    LaunchedEffect(years) {
+    // 同年份下的平台和账单版本也可能有不同的可选月份。
+    LaunchedEffect(store, revision) {
         if (years.isEmpty()) return@LaunchedEffect
-        if (year !in years) {
-            year = years.first()
-            month = store.monthsOf(year).firstOrNull() ?: month
-        } else {
-            val months = store.monthsOf(year)
-            if (month !in months) month = months.firstOrNull() ?: month
-        }
+        val yearChanged = year !in years
+        if (yearChanged) year = years.first()
+        val months = store.monthsOf(year)
+        if (yearChanged || month !in months) month = months.firstOrNull() ?: month
     }
 
     val snapshot = remember(store, otherStore, year, month, revision, otherRevision, otherSession.isActive) {
@@ -236,7 +242,9 @@ fun UsageScreen(
             isRefreshing = syncing,
             // 手动下拉：转圈必须有，用户得知道自己在等什么
             onRefresh = { syncNow(false) },
-            modifier = Modifier.weight(1f)
+            modifier = Modifier
+                .weight(1f)
+                .padding(bottom = bottomInset)
         ) {
             LazyColumn(
                 modifier = Modifier
@@ -247,7 +255,7 @@ fun UsageScreen(
                     start = 16.dp,
                     end = 16.dp,
                     top = 4.dp,
-                    bottom = bottomInset + 20.dp
+                    bottom = 20.dp
                 ),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
@@ -256,6 +264,7 @@ fun UsageScreen(
                         year = year,
                         month = month,
                         count = snapshot.bills.size,
+                        enabled = years.isNotEmpty(),
                         onClick = { showPicker = true }
                     )
                 }
@@ -284,7 +293,9 @@ fun UsageScreen(
 
                 // 同步失败：本地数据照常显示，只在这里提一句
                 syncError?.let { error ->
-                    item(key = "error") { SyncErrorCard(error) }
+                    item(key = "error") {
+                        SyncErrorCard(error, Modifier.animateItem())
+                    }
                 }
 
                 item(key = "summary") {
@@ -321,7 +332,7 @@ fun UsageScreen(
                 } else {
                     groups.forEach { (date, bills) ->
                         item(key = "day-$date") {
-                            DayGroup(date = date, bills = bills)
+                            DayGroup(date = date, bills = bills, modifier = Modifier.animateItem())
                         }
                     }
                 }
@@ -347,8 +358,18 @@ fun UsageScreen(
 
 /** 顶部年月按钮：`2026年11月 ⌄`，右边带这个月的笔数。 */
 @Composable
-private fun YearMonthButton(year: Int, month: Int, count: Int, onClick: () -> Unit) {
-    Card(Modifier.fillMaxWidth().clickable(onClick = onClick)) {
+private fun YearMonthButton(
+    year: Int,
+    month: Int,
+    count: Int,
+    enabled: Boolean,
+    onClick: () -> Unit
+) {
+    Card(
+        Modifier.fillMaxWidth()
+            .clickable(enabled = enabled, onClick = onClick)
+            .animateContentSize()
+    ) {
         Row(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
             verticalAlignment = Alignment.CenterVertically
@@ -360,22 +381,36 @@ private fun YearMonthButton(year: Int, month: Int, count: Int, onClick: () -> Un
                 tint = MiuixTheme.colorScheme.onSurfaceVariantSummary
             )
             Spacer(Modifier.width(10.dp))
-            Text(
-                text = "${year}年${month}月",
-                fontSize = 17.sp,
-                fontWeight = FontWeight.SemiBold
-            )
+            AnimatedContent(
+                targetState = year to month,
+                transitionSpec = {
+                    val targetIndex = targetState.first * 12 + targetState.second
+                    val initialIndex = initialState.first * 12 + initialState.second
+                    val direction = if (targetIndex > initialIndex) 1 else -1
+                    (slideInVertically(tween(200)) { direction * it / 3 } + fadeIn(tween(160))) togetherWith
+                        (slideOutVertically(tween(140)) { -direction * it / 3 } + fadeOut(tween(120)))
+                },
+                label = "usage-month"
+            ) { (selectedYear, selectedMonth) ->
+                Text(
+                    text = "${selectedYear}年${selectedMonth}月",
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
             Spacer(Modifier.width(4.dp))
             // 库里没有向下的箭头（只有 ExpandMore，18dp 下会渲染成断角方块），
             // 用 ChevronForward 转 90° 得到同样的视觉
-            Icon(
-                imageVector = MiuixIcons.ChevronForward,
-                contentDescription = "选择月份",
-                modifier = Modifier
-                    .size(14.dp)
-                    .rotate(90f),
-                tint = MiuixTheme.colorScheme.onSurfaceVariantSummary
-            )
+            if (enabled) {
+                Icon(
+                    imageVector = MiuixIcons.ChevronForward,
+                    contentDescription = "选择月份",
+                    modifier = Modifier
+                        .size(14.dp)
+                        .rotate(90f),
+                    tint = MiuixTheme.colorScheme.onSurfaceVariantSummary
+                )
+            }
             Spacer(Modifier.weight(1f))
             Text(
                 text = if (count > 0) "$count 笔" else "无记录",
@@ -387,8 +422,8 @@ private fun YearMonthButton(year: Int, month: Int, count: Int, onClick: () -> Un
 }
 
 @Composable
-private fun SyncErrorCard(message: String) {
-    Card(Modifier.fillMaxWidth()) {
+private fun SyncErrorCard(message: String, modifier: Modifier = Modifier) {
+    Card(modifier.fillMaxWidth().animateContentSize()) {
         Text(
             text = "账单同步失败：$message\n显示的是本地已同步的记录，下拉可重试。",
             modifier = Modifier.fillMaxWidth().padding(16.dp),
@@ -427,7 +462,7 @@ private fun UsageSummaryCard(
     } else {
         null
     }
-    Card(Modifier.fillMaxWidth()) {
+    Card(Modifier.fillMaxWidth().animateContentSize()) {
         Column(Modifier.padding(20.dp)) {
             SummaryBlock(
                 label = "${month}月用水",
@@ -477,14 +512,26 @@ private fun SummaryBlock(
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(text = "合计", fontSize = 12.sp, color = cs.onSurfaceVariantSummary)
             Spacer(Modifier.width(8.dp))
-            Text(
-                text = "${liters(split.all.liters)} 升",
-                fontSize = 13.sp,
-                fontWeight = FontWeight.Medium,
-                color = if (highlight) cs.primary else cs.onSurface
-            )
+            AnimatedContent(
+                targetState = split.all.liters,
+                transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(120)) },
+                label = "usage-total-liters"
+            ) { litersValue ->
+                Text(
+                    text = "${liters(litersValue)} 升",
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = if (highlight) cs.primary else cs.onSurface
+                )
+            }
             Spacer(Modifier.width(8.dp))
-            Text(text = yuan(split.all.yuan), fontSize = 12.sp, color = cs.onSurfaceVariantSummary)
+            AnimatedContent(
+                targetState = split.all.yuan,
+                transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(120)) },
+                label = "usage-total-yuan"
+            ) { amount ->
+                Text(text = yuan(amount), fontSize = 12.sp, color = cs.onSurfaceVariantSummary)
+            }
         }
     }
 }
@@ -516,14 +563,26 @@ private fun RowScope.SplitCard(name: String, totals: BillTotals, dot: Color) {
             Text(text = name, fontSize = 12.sp, color = cs.onSurfaceVariantSummary)
         }
         Spacer(Modifier.height(6.dp))
-        Text(
-            text = "${liters(totals.liters)} 升",
-            fontSize = 22.sp,
-            fontWeight = FontWeight.SemiBold,
-            color = cs.onSurface
-        )
+        AnimatedContent(
+            targetState = totals.liters,
+            transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(120)) },
+            label = "usage-category-liters"
+        ) { litersValue ->
+            Text(
+                text = "${liters(litersValue)} 升",
+                fontSize = 22.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = cs.onSurface
+            )
+        }
         Spacer(Modifier.height(2.dp))
-        Text(text = yuan(totals.yuan), fontSize = 12.sp, color = cs.onSurfaceVariantSummary)
+        AnimatedContent(
+            targetState = totals.yuan,
+            transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(120)) },
+            label = "usage-category-yuan"
+        ) { amount ->
+            Text(text = yuan(amount), fontSize = 12.sp, color = cs.onSurfaceVariantSummary)
+        }
     }
 }
 
@@ -546,17 +605,21 @@ private fun DailyChartCard(
 
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(20.dp)) {
-            DailyUsageChart(drink = drinkPoints, shower = showerPoints)
+            DailyUsageChart(
+                drink = drinkPoints,
+                shower = showerPoints,
+                animationKey = year * 12 + month
+            )
         }
     }
 }
 
 /** 一天一组：组头带日期和当日小计，卡内逐笔列账单。 */
 @Composable
-private fun DayGroup(date: LocalDate, bills: List<BillRecord>) {
+private fun DayGroup(date: LocalDate, bills: List<BillRecord>, modifier: Modifier = Modifier) {
     val dayLiters = bills.mapNotNull { it.liters }.sum()
     val dayYuan = bills.sumOf { it.yuan }
-    Column {
+    Column(modifier) {
         Row(
             modifier = Modifier.fillMaxWidth().padding(start = 4.dp, end = 4.dp, bottom = 8.dp),
             verticalAlignment = Alignment.CenterVertically

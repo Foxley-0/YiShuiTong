@@ -2,7 +2,9 @@ package com.life798.mini.ui
 
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -17,12 +19,17 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.life798.mini.net.PgSku
@@ -38,6 +45,8 @@ import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.extended.Back
 import top.yukonga.miuix.kmp.icon.extended.Scan
 import top.yukonga.miuix.kmp.theme.MiuixTheme
+import com.life798.mini.ui.motion.AppMotion
+import com.life798.mini.ui.motion.pressMotion
 
 /**
  * 胖乖洗衣的「启动设备」页。
@@ -156,15 +165,24 @@ fun PangguaiStartScreen(
             else -> null
         }
         status?.let { (msg, isError) ->
-            Text(
-                text = msg,
-                fontSize = 12.sp,
-                color = if (isError) cs.error else cs.primary,
-                textAlign = TextAlign.Center,
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 20.dp, vertical = 6.dp)
-            )
+                    .background(MiuixTheme.colorScheme.background)
+                    .padding(horizontal = 20.dp, vertical = 6.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = msg,
+                    fontSize = 12.sp,
+                    lineHeight = 17.sp,
+                    maxLines = 4,
+                    overflow = TextOverflow.Ellipsis,
+                    color = if (isError) cs.error else cs.primary,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
         }
 
         // 底部固定栏：应付价 + 「选好了」
@@ -174,17 +192,32 @@ fun PangguaiStartScreen(
                 .padding(horizontal = 20.dp, vertical = 12.dp)
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    text = when {
-                        washer?.quoteLoading == true -> "读取价格…"
-                        washer?.payable != null -> "¥${washer.payable}"
-                        else -> "—"
-                    },
-                    fontSize = 22.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = cs.onSurface,
-                    modifier = Modifier.weight(1f)
-                )
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(56.dp),
+                    contentAlignment = Alignment.CenterStart
+                ) {
+                    DeviceStatusContent(
+                        state = when {
+                            washer?.quoteLoading == true -> "读取价格…"
+                            washer?.payable != null -> "¥${washer.payable}"
+                            else -> "—"
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        alignment = Alignment.CenterStart
+                    ) { price ->
+                        Text(
+                            text = price,
+                            fontSize = 22.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = cs.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                val actionWidth = with(LocalDensity.current) { 64.sp.toDp() + 48.dp }
                 Button(
                     onClick = onStart,
                     enabled = washer?.selectedSkuId != null &&
@@ -192,12 +225,15 @@ fun PangguaiStartScreen(
                         washer?.busy == false &&
                         washer?.launched == null,
                     colors = ButtonDefaults.buttonColorsPrimary(),
-                    modifier = Modifier.height(56.dp)
-                ) {
-                    Text(
-                        text = if (washer?.busy == true) "处理中…" else "选好了",
-                        fontSize = 16.sp
+                    modifier = Modifier.width(actionWidth).height(56.dp).pressMotion(
+                        0.96f,
+                        enabled = washer?.selectedSkuId != null && washer?.quoteLoading == false &&
+                            washer?.busy == false && washer?.launched == null
                     )
+                ) {
+                    DeviceStatusContent(washer?.busy == true) { busy ->
+                        Text(text = if (busy) "处理中…" else "选好了", fontSize = 16.sp)
+                    }
                 }
             }
             Spacer(Modifier.height(8.dp))
@@ -222,13 +258,24 @@ private fun ProgramCard(
 ) {
     val cs = MiuixTheme.colorScheme
     val shape = RoundedCornerShape(20.dp)
+    val borderColor by animateColorAsState(
+        targetValue = if (selected) cs.primary else cs.surfaceContainer,
+        animationSpec = tween(AppMotion.colorMs),
+        label = "programSelectionBorder",
+    )
+    val cardColor by animateColorAsState(
+        targetValue = if (selected) cs.surfaceContainer.copy(alpha = 0.88f) else cs.surfaceContainer,
+        animationSpec = tween(AppMotion.colorMs),
+        label = "programSelectionSurface",
+    )
     Card(
         modifier = Modifier
             .fillMaxWidth()
-            .then(if (selected) Modifier.border(2.dp, cs.primary, shape) else Modifier)
+            .border(2.dp, borderColor, shape)
             .clip(shape)
+            .pressMotion(0.985f, enabled = enabled)
             .clickable(enabled = enabled, onClick = onClick),
-        colors = CardDefaults.defaultColors(color = cs.surfaceContainer)
+        colors = CardDefaults.defaultColors(color = cardColor)
     ) {
         Column(
             modifier = Modifier

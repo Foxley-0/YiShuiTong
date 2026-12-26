@@ -20,6 +20,7 @@ class App : Application() {
     override fun onCreate() {
         super.onCreate()
         AppLog.init(this)
+        com.life798.mini.hellobike.VirtualBikeSupport.install(this)
 
         UMConfigure.setLogEnabled(BuildConfig.DEBUG)
         // 只保留统计基础能力，关闭扩展采集项

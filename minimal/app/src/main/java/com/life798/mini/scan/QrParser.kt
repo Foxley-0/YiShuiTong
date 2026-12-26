@@ -30,6 +30,9 @@ sealed interface QrResult {
      */
     data class PangguaiWater(val sn: String, val host: String) : QrResult
 
+    /** 哈啰单车码。车辆编号来自 c3x.me 的 n/u 查询参数。 */
+    data class Hellobike(val bikeNo: String, val host: String) : QrResult
+
     /** 识别出了编号，但来源域名不属于这两个平台。 */
     data class WrongPlatform(val host: String) : QrResult
 
@@ -115,6 +118,14 @@ object QrParser {
         val host = uri.host?.lowercase()?.trimEnd('.')
             ?: return QrResult.Unrecognized(text)
 
+        // 哈啰只接受 c3x.me 的规范车辆链接，不把裸数字或其他域名的 n/u 参数
+        // 误分流到哈啰，避免影响 798 纯编号与其他平台的域名校验。
+        if (host == "c3x.me") {
+            if (text.length > 4096 || text.any(Char::isISOControl)) return QrResult.Unrecognized(text)
+            val bikeNo = extractHellobikeBikeNo(uri)
+            return if (bikeNo != null) QrResult.Hellobike(bikeNo, host) else QrResult.Unrecognized(text)
+        }
+
         // 3.1 先判胖乖，再判 798 —— 平台不对时编号毫无意义
         if (isPangguaiHost(host)) {
             val nqt = extractNqt(uri)
@@ -144,6 +155,30 @@ object QrParser {
      */
     private fun isHuiLifeHost(host: String): Boolean =
         ALLOWED_HOSTS.any { allowed -> host == allowed || host.endsWith(".$allowed") }
+
+    /** c3x.me 链接仅含唯一的 n 或 u 参数，且拒绝疑似签名参数。 */
+    private fun extractHellobikeBikeNo(uri: java.net.URI): String? = runCatching {
+        if (uri.host?.lowercase() != "c3x.me") return null
+        val scheme = uri.scheme?.lowercase() ?: return null
+        if (scheme !in setOf("http", "https") || uri.rawUserInfo != null || uri.rawFragment != null) return null
+        val expectedPort = if (scheme == "https") 443 else 80
+        if (uri.port !in setOf(-1, 0, expectedPort)) return null
+
+        val fields = uri.rawQuery.orEmpty().split('&').filter(String::isNotEmpty).map { pair ->
+            val separator = pair.indexOf('=')
+            val rawKey = if (separator >= 0) pair.substring(0, separator) else pair
+            val rawValue = if (separator >= 0) pair.substring(separator + 1) else ""
+            java.net.URLDecoder.decode(rawKey, Charsets.UTF_8.name()) to
+                java.net.URLDecoder.decode(rawValue, Charsets.UTF_8.name())
+        }
+        if (fields.any { it.first.lowercase() in setOf("m", "e", "x", "s", "c", "p") }) return null
+        if (fields.isEmpty() || fields.any { it.first !in setOf("n", "u") }) return null
+        if (fields.groupBy { it.first }.any { it.value.size != 1 }) return null
+        fields.map { it.second }.distinct().singleOrNull()?.takeIf(::validHellobikeBikeNo)
+    }.getOrNull()
+
+    private fun validHellobikeBikeNo(value: String): Boolean =
+        value.isNotEmpty() && value.length <= 128 && value.none { it.isWhitespace() || it.isISOControl() }
 
     /** 从胖乖 URL 里取 `NQT`。参数名大小写不敏感，值做过 URL 解码。 */
     private fun extractNqt(uri: java.net.URI): String? {

@@ -3,6 +3,7 @@ import java.util.Properties
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.plugin.compose")
+    id("org.jetbrains.kotlin.plugin.serialization")
 }
 apply(plugin = "com.efs.sdk.plugin")
 
@@ -26,11 +27,11 @@ android {
         applicationId = "com.life798.mini"
         minSdk = 26
         targetSdk = 35
-        // 2.7.0 —— 更新渠道切换、重做启动页与扫码动画、洗衣记录详情页、统一图标与版式。
-        // versionCode 40 接在 2.6.0(39) 之后，保证从任何旧包都能直接覆盖安装。
+        // 3.0.0 —— 哈啰单车与骑行卡、应用内下载更新、统一交互与出账/登录失效修复。
+        // versionCode 41 接在 2.7.0(40) 之后，保证从任何旧包都能直接覆盖安装。
         // 版本号只进不退：beta 用满 2.0.x 之后，正式版直接上 2.1.0。
-        versionCode = 40
-        versionName = "2.7.0"
+        versionCode = 41
+        versionName = "3.0.0"
 
         buildConfigField("String", "API_GATEWAY", "\"${secret("API_GATEWAY")}\"")
         buildConfigField("String", "APP_SIGN_SALT", "\"${secret("APP_SIGN_SALT")}\"")
@@ -88,6 +89,7 @@ android {
 
     buildTypes {
         getByName("debug") {
+            applicationIdSuffix = ".virtual"
             if (hasCustomSigning) signingConfig = signingConfigs.getByName("custom")
         }
 
@@ -138,6 +140,8 @@ kotlin {
 }
 
 dependencies {
+    implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.9.0")
+    implementation(files("libs/unionpay-sdk-mini-3.5.16.jar"))
     val composeBom = platform("androidx.compose:compose-bom:2026.09.00")
     implementation(composeBom)
 
@@ -176,6 +180,7 @@ dependencies {
     implementation("androidx.datastore:datastore-preferences:1.1.1")
 
     testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20240303")
     implementation("com.umeng.umsdk:common:+")
     implementation("com.umeng.umsdk:asms:+")
     implementation("com.umeng.umsdk:apm:+")

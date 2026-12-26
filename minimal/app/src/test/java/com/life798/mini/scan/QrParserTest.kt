@@ -72,6 +72,39 @@ class QrParserTest {
     }
 
     @Test
+    fun hellobikeShortLinkAccepted() {
+        val r = QrParser.parse("https://c3x.me/?n=1234567890")
+        assertTrue(r is QrResult.Hellobike)
+        r as QrResult.Hellobike
+        assertEquals("1234567890", r.bikeNo)
+        assertEquals("c3x.me", r.host)
+    }
+
+    @Test
+    fun hellobikeAlternateParameterAndHttpAccepted() {
+        val r = QrParser.parse("http://c3x.me/?u=ABCD-123")
+        assertTrue(r is QrResult.Hellobike)
+        assertEquals("ABCD-123", (r as QrResult.Hellobike).bikeNo)
+    }
+
+    @Test
+    fun hellobikeRejectsOtherDomainsAndSubdomains() {
+        assertTrue(isWrongPlatform("https://evil-c3x.me/?n=1234567890"))
+        assertTrue(isWrongPlatform("https://c3x.me.evil.cn/?n=1234567890"))
+        assertTrue(isWrongPlatform("https://bike.c3x.me/?n=1234567890"))
+    }
+
+    @Test
+    fun hellobikeRejectsAmbiguousOrSignedLinks() {
+        assertTrue(isUnrecognized("https://c3x.me/?n=1234567890&n=0987654321"))
+        assertTrue(isUnrecognized("https://c3x.me/?n=1234567890&signature=abc"))
+        assertTrue(isUnrecognized("https://c3x.me/?n=1234567890&p=signature"))
+        assertTrue(isUnrecognized("https://c3x.me/?n=1234567890#fragment"))
+        assertTrue(isUnrecognized("https://user@c3x.me/?n=1234567890"))
+        assertTrue(isUnrecognized("https://c3x.me:8080/?n=1234567890"))
+    }
+
+    @Test
     fun substringSpoofRejected() {
         // 含 hnkzy.com 子串，但不是其子域
         assertTrue(isWrongPlatform("https://evil-hnkzy.com/q/1/123456"))

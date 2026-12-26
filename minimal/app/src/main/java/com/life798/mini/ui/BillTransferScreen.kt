@@ -1,8 +1,12 @@
 package com.life798.mini.ui
 
+import com.life798.mini.ui.motion.AppMotion
+import com.life798.mini.ui.motion.pressMotion
+
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Column
+import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -193,7 +197,7 @@ fun BillTransferScreen(
         SmallTopAppBar(
             title = "账单数据",
             navigationIcon = {
-                IconButton(onClick = onBack) {
+                IconButton(onClick = onBack, modifier = Modifier.pressMotion(scale = 0.94f)) {
                     Icon(
                         imageVector = MiuixIcons.Back,
                         contentDescription = "返回",
@@ -240,6 +244,7 @@ fun BillTransferScreen(
                 ArrowPreference(
                     title = "导出账单",
                     summary = if (busy) "处理中…" else "保存为一个 JSON 文件，可换手机恢复",
+                    modifier = Modifier.pressMotion(scale = 0.985f, enabled = !busy),
                     onClick = {
                         if (!busy) {
                             val who = hui798Phone.ifBlank { pangguaiPhone }
@@ -251,6 +256,7 @@ fun BillTransferScreen(
                 ArrowPreference(
                     title = "导入账单",
                     summary = if (busy) "处理中…" else "从文件恢复，按账单编号去重",
+                    modifier = Modifier.pressMotion(scale = 0.985f, enabled = !busy),
                     onClick = {
                         if (!busy) {
                             // 放宽 MIME：很多文件管理器把 .json 报成 octet-stream
@@ -270,7 +276,7 @@ fun BillTransferScreen(
             message?.let { text ->
                 Spacer(Modifier.height(12.dp))
                 Card(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().animateContentSize(AppMotion.layout()),
                     insideMargin = PaddingValues(horizontal = 16.dp, vertical = 14.dp)
                 ) {
                     Text(

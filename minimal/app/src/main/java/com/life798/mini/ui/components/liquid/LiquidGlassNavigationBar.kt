@@ -258,7 +258,7 @@ internal fun IosLiquidGlassNavigationBar(
             valueRange = 0f..(tabsCount - 1).toFloat(),
             visibilityThreshold = 0.001f,
             initialScale = 1f,
-            pressedScale = 78f / 56f,
+            pressedScale = 1.12f,
             canDrag = { position ->
                 position.x in 0f..totalWidthPx
             },
@@ -467,7 +467,7 @@ internal fun IosLiquidGlassNavigationBar(
 
             if (backdrop != null) {
                 CompositionLocalProvider(
-                    LocalIosTabScale provides { lerp(1f, 1.2f, dampedDrag.pressProgress) },
+                    LocalIosTabScale provides { lerp(1f, 1.07f, dampedDrag.pressProgress) },
                     LocalContentColor provides accentColor,
                 ) {
                     Row(

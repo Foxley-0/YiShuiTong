@@ -40,3 +40,7 @@
     public static **[] values();
     public static ** valueOf(java.lang.String);
 }
+
+# UnionPay SDK JNI entry points
+-keep class com.unionpay.** { *; }
+-dontwarn com.unionpay.**

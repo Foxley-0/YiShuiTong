@@ -6,9 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
-import android.os.Handler
 import android.os.IBinder
-import android.os.Looper
 import android.os.PowerManager
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
@@ -25,12 +23,14 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.coroutines.coroutineContext
 
 /**
@@ -49,7 +49,7 @@ import kotlin.coroutines.coroutineContext
  */
 class SessionWatchService : Service() {
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val api = WaterApi()
     private val washerApi by lazy { PangguaiWasherApi(PangguaiApi(this)) }
 
@@ -62,27 +62,17 @@ class SessionWatchService : Service() {
     /** 独立的分钟级通知刷新协程：不跟网络轮询绑在一起，网络慢/失败也照样按分钟更新。 */
     private var tickerJob: Job? = null
 
-    /** 只在有设备运行时持有，熄屏后仍能按分钟刷新通知；退出即释放。 */
     private var wakeLock: PowerManager.WakeLock? = null
-
-    /** 淋浴状态未知（网络失败），给分钟刷新协程用。 */
-    @Volatile
+    private var wakeLockJob: Job? = null
+    private val refresh = Channel<Unit>(Channel.CONFLATED)
+    private val attemptedSettlements = mutableSetOf<DeviceSession>()
     private var showerUnknown = false
-
-    /** 结束态要停留几秒，到点直接 cancel，靠主线程 Handler 计时（不随服务协程被取消）。 */
-    private val handler = Handler(Looper.getMainLooper())
 
     /** 当前占着前台服务那条通知的 id。 */
     private var fgId = 0
 
-    /**
-     * 正在结算（轮询账单）。
-     *
-     * 结算期间绝不能被「洗衣状态刷新」之类的新启动打断 —— 打断一次，这笔的
-     * 费用通知就没了，而且会话已经清掉，没有第二次机会。所以新的启动请求直接忽略。
-     */
-    @Volatile
     private var settling = false
+    private var lastNotificationFailureId: Int? = null
 
     /** 没登录只在日志里说一次，别每分钟刷。 */
     private var laundryTokenWarned = false
@@ -100,71 +90,51 @@ class SessionWatchService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val shower = sessionStore.load()
-        val allLaundry = allSessions()
-        val laundry = allLaundry.filter { it.running }
-        val pendingEnd = allLaundry.filter {
-            it.phase == LaundryPhase.Ended && it.endNotifiedAtMillis == null
-        }
-
-        if (shower == null && laundry.isEmpty()) {
-            if (pendingEnd.isNotEmpty()) {
-                // 洗衣在界面进程里先一步结束了：补发「衣服可以取了」并留在通知栏
-                val ok = postPendingEndNotification(pendingEnd)
-                val keep = ok && notificationsEnabled()
-                AppLog.i(TAG, "补发洗衣结束通知 ${pendingEnd.size} 条 detach=$keep")
-                shutdown(detach = keep)
-                return START_NOT_STICKY
-            }
-            // startForegroundService 要求 5 秒内必须进前台，先顶上再退
-            if (!promoteFg(SessionNotify.ID_SHOWER, idleNotification())) {
-                AppLog.e(TAG, "进前台失败，服务退出")
-                shutdown()
-                return START_NOT_STICKY
-            }
-            AppLog.i(TAG, "没有正在运行的设备，服务退出")
-            shutdown()
-            return START_NOT_STICKY
-        }
-
-        if (settling) {
-            AppLog.i(TAG, "结算进行中，忽略这次启动请求")
+        val pending = sessionStore.pending()
+        val laundry = runningLaundry()
+        if (intent?.action == ACTION_RESUME_SETTLEMENT && !settling) attemptedSettlements.clear()
+        if (watchJob?.isActive == true) {
+            if (!settling) render(shower, laundry, showerUnknown)
+            refresh.trySend(Unit)
             return START_STICKY
         }
 
-        // 只有卡片有活动时才持有唤醒锁，全部结束退出时释放
-        acquireWakeLock()
-
-        if (watchJob?.isActive == true && intent?.action != ACTION_FINISH) {
-            // 已经在看护：只把通知刷成最新状态，不重启循环
+        // 即使只有待结算或结束通知，也要满足 startForegroundService 的进前台时限。
+        val promoted = if (pending.isNotEmpty()) {
+            promoteFg(SessionNotify.ID_SHOWER, endingNotification(pending.first().session))
+        } else {
             render(shower, laundry, showerUnknown)
-            return START_STICKY
         }
-
-        watchJob?.cancel()
-        tickerJob?.cancel()
-
-        if (intent?.action == ACTION_FINISH && shower != null) {
-            // 界面里点了关水：直接进结算，通知不闪断
-            if (!promoteFg(SessionNotify.ID_SHOWER, endingNotification(shower))) {
-                AppLog.e(TAG, "进前台失败，放弃这次结算请求")
-                shutdown()
-                return START_NOT_STICKY
-            }
-            watchJob = scope.launch {
-                if (handleShowerEnd(shower)) watch()
-            }
-            tickerJob = scope.launch { tickerLoop() }
-            return START_NOT_STICKY
-        }
-
-        if (!render(shower, laundry, showerUnknown)) {
-            AppLog.e(TAG, "进前台失败，服务退出")
+        if (!promoted) {
+            AppLog.w(TAG, "前台服务未启动，磁盘会话留待下次恢复")
             shutdown()
             return START_NOT_STICKY
         }
-        watchJob = scope.launch { watch() }
+
+        if (shower == null && laundry.isEmpty() && pending.isEmpty()) {
+            val pendingEnd = pendingEnded()
+            val keep = pendingEnd.isNotEmpty() && postPendingEndNotification(pendingEnd)
+            AppLog.i(TAG, "没有运行或待结算的设备，服务退出 detach=$keep")
+            shutdown(detach = keep)
+            return START_NOT_STICKY
+        }
+
+        AppLog.i(TAG, "开始看护 shower=${shower != null} laundry=${laundry.size} pending=${pending.size}")
+        renewWakeLock()
+        wakeLockJob = scope.launch {
+            while (true) {
+                delay(WAKE_LOCK_RENEW_MS)
+                renewWakeLock()
+            }
+        }
         tickerJob = scope.launch { tickerLoop() }
-        AppLog.i(TAG, "开始看护 shower=${shower?.deviceId ?: "-"} laundry=${laundry.size}")
+        watchJob = scope.launch {
+            try {
+                watch()
+            } finally {
+                if (coroutineContext.isActive && fgId != 0) shutdown()
+            }
+        }
         return START_STICKY
     }
 
@@ -185,16 +155,20 @@ class SessionWatchService : Service() {
         showerUnknown = false
         // 连续几次看到「没出水」。启动瞬间设备可能还没起水，一次结论不足以下判断
         var notRunningStreak = 0
+        var lastShower: DeviceSession? = null
         while (coroutineContext.isActive) {
+            settlePending()
             val shower = sessionStore.load()
             if (shower != null) {
-                val token = token()
-                if (token == null) {
+                if (lastShower?.sameUse(shower) != true) notRunningStreak = 0
+                lastShower = shower
+                val account = showerAccount()
+                if (account == null) {
                     if (!unknown) AppLog.w(TAG, "没有 798 登录态，无法核对设备状态")
                     unknown = true
                     showerUnknown = true
                 } else {
-                    when (val r = api.devStatus(token, shower.deviceId)) {
+                    when (val r = api.devStatus(account.token, shower.deviceId)) {
                         is ApiResult.Ok -> {
                             val st = r.data
                             // 任一方没有时间就只看出水状态，不硬判
@@ -208,8 +182,7 @@ class SessionWatchService : Service() {
                                     unknown = false
                                     showerUnknown = false
                                     notRunningStreak = 0
-                                    if (!handleShowerEnd(shower)) return
-                                    continue
+                                    if (recordShowerEnd(shower, account)) continue
                                 }
 
                                 st.running -> {
@@ -228,10 +201,11 @@ class SessionWatchService : Service() {
                                         unknown = false
                                         showerUnknown = false
                                         notRunningStreak = 0
-                                        if (!handleShowerEnd(shower)) return
-                                        continue
+                                        if (recordShowerEnd(shower, account)) continue
                                     }
-                                    AppLog.i(TAG, "首次看到未出水，疑似刚启动，下一轮再确认")
+                                    if (!graceOver && notRunningStreak == 1) {
+                                        AppLog.i(TAG, "首次看到未出水，疑似刚启动，下一轮再确认")
+                                    }
                                 }
                             }
                         }
@@ -247,6 +221,7 @@ class SessionWatchService : Service() {
             }
 
             val running = pollLaundry()
+            if (sessionStore.pending().any { it.session !in attemptedSettlements }) continue
             val leftShower = sessionStore.load()
             if (leftShower == null && running.isEmpty()) {
                 // 洗衣刚结束：先补发结束态（不管是谁先查到结束），再退出
@@ -264,7 +239,7 @@ class SessionWatchService : Service() {
                 return shutdown(detach = keepEnd)
             }
             render(leftShower, running, unknown)
-            delay(POLL_INTERVAL_MS)
+            withTimeoutOrNull(POLL_INTERVAL_MS) { refresh.receive() }
         }
     }
 
@@ -294,96 +269,96 @@ class SessionWatchService : Service() {
         }
     }
 
-    private fun acquireWakeLock() {
-        if (wakeLock?.isHeld == true) return
+    private fun renewWakeLock() {
         runCatching {
-            val pm = getSystemService(PowerManager::class.java)
-            wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "life798:session-watch").apply {
-                setReferenceCounted(false)
-                acquire(WAKE_LOCK_TIMEOUT_MS)
-            }
-        }.onFailure { AppLog.w(TAG, "获取唤醒锁失败: ${it.message}") }
+            val lock = wakeLock ?: getSystemService(PowerManager::class.java)
+                .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "life798:session-watch")
+                .apply { setReferenceCounted(false) }
+                .also { wakeLock = it }
+            val wasHeld = lock.isHeld
+            lock.acquire(WAKE_LOCK_TIMEOUT_MS)
+            if (!wasHeld) AppLog.i(TAG, "已持有看护唤醒锁")
+        }.onFailure { AppLog.w(TAG, "获取唤醒锁失败 (${it.javaClass.simpleName})") }
     }
 
     private fun releaseWakeLock() {
-        runCatching { wakeLock?.takeIf { it.isHeld }?.release() }
+        wakeLockJob?.cancel()
+        wakeLockJob = null
+        runCatching {
+            wakeLock?.takeIf { it.isHeld }?.let {
+                it.release()
+                AppLog.i(TAG, "已释放看护唤醒锁")
+            }
+        }.onFailure { AppLog.w(TAG, "释放唤醒锁失败 (${it.javaClass.simpleName})") }
         wakeLock = null
     }
 
     // ---------------- 淋浴结算 ----------------
 
-    /**
-     * 结算流程：结算中 → 轮询账单 → 结束态（用量 + 费用）→ 停留 5 秒。
-     *
-     * @return true 表示洗衣还在跑，服务继续看护；false 表示已经收工。
-     */
-    private suspend fun handleShowerEnd(session: DeviceSession): Boolean {
-        if (settling) {
-            AppLog.i(TAG, "已经在结算，跳过重复请求")
+    private fun recordShowerEnd(session: DeviceSession, account: PlatformSession): Boolean {
+        if (!sessionStore.moveToPending(session, account.settlementOwner, System.currentTimeMillis())) {
             return false
         }
-        settling = true
-        try {
-            promoteFg(SessionNotify.ID_SHOWER, endingNotification(session))
-            val endedAt = System.currentTimeMillis()
+        sendBroadcast(
+            Intent(ACTION_SESSION_ENDED)
+                .setPackage(packageName)
+                .putExtra(EXTRA_DEVICE_ID, session.deviceId)
+                .putExtra(EXTRA_STARTED_AT, session.startedAt)
+        )
+        return true
+    }
 
-            // 只清「自己看的这一次」：用户可能已经立刻开了下一台，别把新会话清掉
-            val stored = sessionStore.load()
-            if (stored != null &&
-                stored.deviceId == session.deviceId &&
-                stored.startedAt == session.startedAt
-            ) {
-                sessionStore.clear()
+    private suspend fun settlePending() {
+        val records = sessionStore.pending().filter { it.session !in attemptedSettlements }
+        if (records.isEmpty()) return
+        val account = showerAccount()
+        for (record in records) {
+            attemptedSettlements.add(record.session)
+            if (account == null || account.settlementOwner != record.owner) {
+                AppLog.w(TAG, "没有待结算记录对应的 798 登录态，本轮跳过")
+                continue
             }
-            sendBroadcast(
-                Intent(ACTION_SESSION_ENDED)
-                    .setPackage(packageName)
-                    .putExtra(EXTRA_DEVICE_ID, session.deviceId)
-            )
-
-            val result = pollBill(session, endedAt)
-            if (result == null) {
-                AppLog.w(TAG, "账单轮询超时 did=${session.deviceId}")
-            } else {
-                AppLog.i(
-                    TAG,
-                    "结算命中 账单=${result.bill.id} 金额=${result.bill.yuan} " +
-                        "账单编号=${result.bill.deviceId ?: "无"} " +
-                        "会话编号=${session.deviceId} 命中方式=${result.matchedBy}"
+            settling = true
+            try {
+                val session = record.session
+                val remaining = record.expiresAt - System.currentTimeMillis()
+                if (remaining <= 0L) continue
+                AppLog.i(TAG, "开始查账 endedAt=${record.endedAt} remainingMs=$remaining")
+                promoteFg(SessionNotify.ID_SHOWER, endingNotification(session))
+                val match = withTimeoutOrNull(minOf(remaining, BILL_POLL_BUDGET_MS)) {
+                    pollBill(account.token, record)
+                }
+                val result = if (match == null) {
+                    if (sessionStore.pending().contains(record)) {
+                        AppLog.w(TAG, "本轮未匹配到账单，保留待结算记录 endedAt=${record.endedAt}")
+                    }
+                    null
+                } else {
+                    val (bill, matchedBy) = match
+                    val cleared = sessionStore.complete(record)
+                    AppLog.i(TAG, "结算命中 命中方式=$matchedBy 已清理=$cleared")
+                    val full = withTimeoutOrNull(BILL_DETAIL_BUDGET_MS) {
+                        when (val detail = api.billDetail(account.token, bill.id)) {
+                            is ApiResult.Ok -> detail.data
+                            is ApiResult.Err -> {
+                                AppLog.w(TAG, "账单详情请求失败 code=${detail.code}")
+                                null
+                            }
+                        }
+                    }
+                    SettleResult(bill, full?.liters, full?.secs, matchedBy)
+                }
+                promoteFg(
+                    SessionNotify.ID_SHOWER,
+                    showerEndNotification(session, result, record.endedAt, SessionNotify.canPromote(this))
                 )
+                delay(END_LINGER_MS)
+            } finally {
+                settling = false
             }
-
-            // 结束态：同一个 id 原地切，系统才认这是同一条实时更新的终态
-            promoteFg(
-                SessionNotify.ID_SHOWER,
-                showerEndNotification(session, result, endedAt, SessionNotify.canPromote(this))
-            )
-
-            // 让结束态在岛上/通知栏站满 5 秒
-            delay(END_LINGER_MS)
-
-            val laundry = runningLaundry()
-            if (laundry.isEmpty()) {
-                shutdown()
-                return false
-            }
-
-            AppLog.i(TAG, "淋浴结束，继续看护洗衣 ${laundry.size} 台")
-            promoteFg(
-                SessionNotify.ID_LAUNDRY,
-                laundryNotification(laundry, SessionNotify.canPromote(this))
-            )
-            return true
-        } finally {
-            settling = false
         }
     }
 
-    /**
-     * 结算结果：命中的账单 + 只读补到的用量 + 用了哪一级匹配。
-     *
-     * 账单只用于这一次通知的展示，不写账本 —— 账本由常规同步负责，两边口径互不影响。
-     */
     private data class SettleResult(
         val bill: SettleBill,
         val liters: Double?,
@@ -391,127 +366,26 @@ class SessionWatchService : Service() {
         val matchedBy: String,
     )
 
-    /**
-     * 轮询账单，命中本次这一笔就补一次详情拿升数。
-     *
-     * 全程只读服务器，不读也不写本机账本：
-     * - 数据源是 [WaterApi.billListForSettle]，包含 0 元单
-     * - 进入结算先拉一次当基线，用来区分「刚出的账」和「关水前就在的旧账」
-     * - 之后每 2 秒一次，最多 20 次
-     *
-     * 匹配顺序：设备编号 → 设备名 → 时间窗口；编号取不到就退到下一级，不猜。
-     */
-    private suspend fun pollBill(session: DeviceSession, endedAt: Long): SettleResult? {
-        val account = runCatching { sessionPrefs.loadAll()[Platform.HUI798] }.getOrNull()
-        val token = account?.token.orEmpty()
-        if (token.isBlank()) {
-            AppLog.w(TAG, "未登录，无法轮询账单")
-            return null
-        }
-
-        // 基线：结算开始时服务端已有的账单 id，用来区分旧账
-        val baseline = when (val first = api.billListForSettle(token)) {
-            is ApiResult.Ok -> first.data.map { it.id }.toSet()
-            is ApiResult.Err -> {
-                AppLog.w(TAG, "结算前拉基线失败: ${first.message}")
-                emptySet()
-            }
-        }
-
-        repeat(BILL_POLL_MAX) { index ->
-            delay(if (index == 0) FIRST_POLL_DELAY_MS else BILL_POLL_INTERVAL_MS)
-            when (val r = api.billListForSettle(token)) {
+    private suspend fun pollBill(token: String, record: PendingShowerSettlement): Pair<SettleBill, String> {
+        while (true) {
+            // 从第一份成功响应就尝试匹配，重启后账单可能早已在列表中。
+            when (val result = api.billListForSettle(token)) {
+                is ApiResult.Err -> AppLog.w(TAG, "账单列表请求失败 code=${result.code}")
                 is ApiResult.Ok -> {
-                    val hit = pickSettleBill(session, r.data, baseline, endedAt)
-                    if (hit != null) {
-                        val (bill, matchedBy) = hit
-                        // 列表不带升数，补一次详情；失败也照样出结束态，金额是硬数据
-                        val full = when (val d = api.billDetail(token, bill.id)) {
-                            is ApiResult.Ok -> d.data
-                            is ApiResult.Err -> {
-                                AppLog.w(TAG, "详情失败，按列表数据出结果: ${d.message}")
-                                null
-                            }
-                        }
-                        return SettleResult(
-                            bill = bill,
-                            liters = full?.liters,
-                            secs = full?.secs,
-                            matchedBy = matchedBy,
-                        )
+                    val nextUse = (sessionStore.pending().map { it.session } + listOfNotNull(sessionStore.load()))
+                        .filter { it.startedAt > record.session.startedAt }
+                        .minOfOrNull { it.startedAt }
+                    val match = matchShowerBill(record, result.data, nextUse)
+                    val bill = match.bill
+                    if (bill != null) {
+                        return bill to checkNotNull(match.matchedBy)
                     }
+                    AppLog.i(TAG, "账单列表成功 未匹配 total=${result.data.size} water=${match.waterCount} inWindow=${match.inWindowCount}")
                 }
-
-                is ApiResult.Err -> AppLog.w(TAG, "账单轮询失败: ${r.message}")
             }
+            delay(BILL_POLL_INTERVAL_MS)
         }
-        return null
     }
-
-    /**
-     * 从一份账单列表里挑出「本次」这一笔。
-     *
-     * 服务器按时间倒序返回，所以同级候选取第一条。三级依次尝试：
-     * 1. 新出现的单（id 不在基线里）+ 设备编号相同
-     * 2. 新出现的单 + 设备名归一化后相同
-     * 3. 新出现的单里最新一笔（没有编号也没有名字时，只能靠时间窗口）
-     *
-     * 一笔新单都没有，说明关水瞬间服务端就出账、基线把它包了进去，
-     * 此时只接受「紧贴关水时刻」的那笔，避免把上一轮的旧账当成本次。
-     */
-    private fun pickSettleBill(
-        session: DeviceSession,
-        list: List<SettleBill>,
-        baseline: Set<String>,
-        endedAt: Long,
-    ): Pair<SettleBill, String>? {
-        val inWindow = list
-            .filter { it.isWater && it.at >= endedAt - MATCH_WINDOW_MS }
-            .sortedByDescending { it.at }
-        if (inWindow.isEmpty()) return null
-
-        val fresh = inWindow.filter { it.id !in baseline }
-        val sid = session.deviceId
-        val name = session.deviceName.orEmpty()
-
-        if (fresh.isNotEmpty()) {
-            if (sid.isNotBlank()) {
-                fresh.firstOrNull { it.deviceId != null && it.deviceId == sid }
-                    ?.let { return it to "编号" }
-            }
-            if (name.isNotBlank()) {
-                fresh.firstOrNull { sameDevice(it.deviceName, name) }
-                    ?.let { return it to "名称" }
-            }
-            // 编号和名称都对不上（或会话没带名字）：只靠时间窗口，取最新
-            return fresh.first() to "时间窗口"
-        }
-
-        // 基线里已经包含本次：只认紧贴关水时刻的那笔
-        val tight = inWindow.filter { it.at >= endedAt - BASELINE_TIGHT_MS }
-        if (tight.isEmpty()) return null
-        if (sid.isNotBlank()) {
-            tight.firstOrNull { it.deviceId != null && it.deviceId == sid }
-                ?.let { return it to "编号(基线)" }
-        }
-        if (name.isNotBlank()) {
-            tight.firstOrNull { sameDevice(it.deviceName, name) }
-                ?.let { return it to "名称(基线)" }
-        }
-        return null
-    }
-
-    /** 设备名归一化比较：去掉空白和常见分隔符，相等或互相包含都算同一台。 */
-    private fun sameDevice(a: String?, b: String?): Boolean {
-        val x = normalizeDevice(a) ?: return false
-        val y = normalizeDevice(b) ?: return false
-        return x == y || x.contains(y) || y.contains(x)
-    }
-
-    private fun normalizeDevice(raw: String?): String? =
-        raw?.lowercase()
-            ?.replace(DEVICE_NAME_NOISE, "")
-            ?.takeIf { it.isNotEmpty() }
 
     // ---------------- 洗衣 ----------------
 
@@ -845,9 +719,15 @@ class SessionWatchService : Service() {
     private fun promoteFg(id: Int, n: Notification): Boolean {
         // 同一条前台通知只做原地更新，避免每分钟重复 startForeground
         if (fgId == id) {
-            return runCatching { NotificationManagerCompat.from(this).notify(id, n) }
-                .onFailure { AppLog.w(TAG, "更新通知失败 id=$id: ${it.message}") }
-                .isSuccess
+            val updated = runCatching { NotificationManagerCompat.from(this).notify(id, n) }
+                .onFailure {
+                    if (lastNotificationFailureId != id) {
+                        AppLog.w(TAG, "更新通知失败 id=$id (${it.javaClass.simpleName})")
+                    }
+                    lastNotificationFailureId = id
+                }.isSuccess
+            if (updated) lastNotificationFailureId = null
+            return true // 服务已在前台，通知更新失败不影响查账。
         }
         val ok = runCatching {
             if (Build.VERSION.SDK_INT >= 34) {
@@ -892,9 +772,9 @@ class SessionWatchService : Service() {
 
     // ---------------- 杂项 ----------------
 
-    private suspend fun token(): String? =
-        runCatching { sessionPrefs.loadAll()[Platform.HUI798]?.token }.getOrNull()
-            ?.takeIf { it.isNotBlank() }
+    private suspend fun showerAccount(): PlatformSession? =
+        runCatching { sessionPrefs.loadAll()[Platform.HUI798] }.getOrNull()
+            ?.takeIf { it.token.isNotBlank() }
 
     private suspend fun pangguaiToken(): String =
         runCatching { sessionPrefs.loadAll()[Platform.PANGGUAI]?.token }.getOrNull().orEmpty()
@@ -921,6 +801,7 @@ class SessionWatchService : Service() {
 
     companion object {
         private const val TAG = "SessionWatch"
+        private const val ACTION_RESUME_SETTLEMENT = "com.life798.mini.action.RESUME_SETTLEMENT"
 
         /** 有会话就每分钟核对一次；洗衣也是这个节奏。 */
         private const val POLL_INTERVAL_MS = 60_000L
@@ -928,8 +809,8 @@ class SessionWatchService : Service() {
         /** 分钟级通知刷新间隔。 */
         private const val MINUTE_MS = 60_000L
 
-        /** 单次唤醒锁上限：洗衣一般 30~60 分钟，3 小时足够兜底，异常时自动释放。 */
-        private const val WAKE_LOCK_TIMEOUT_MS = 3 * 60 * 60 * 1000L
+        private const val WAKE_LOCK_RENEW_MS = 60_000L
+        private const val WAKE_LOCK_TIMEOUT_MS = 2 * WAKE_LOCK_RENEW_MS
 
         /** 进行中超过 10 小时视为异常会话，直接收掉。 */
         private const val STALE_RUNNING_TTL_MS = 10L * 60 * 60 * 1000L
@@ -953,54 +834,31 @@ class SessionWatchService : Service() {
          */
         private const val START_GRACE_MS = 90_000L
 
-        /** 关水后第一次问账单，稍等一下，别在结算接口还没落库时白问一次。 */
-        private const val FIRST_POLL_DELAY_MS = 1_500L
-
-        /** 之后每 2 秒问一次。 */
-        private const val BILL_POLL_INTERVAL_MS = 2_000L
-
-        /** 最多问 20 次，约 41 秒；再不出来就交给账本页。 */
-        private const val BILL_POLL_MAX = 20
-
-        /** 账单时间匹配窗口：关水前 3 分钟（手机与服务端时钟可能有偏差）。 */
-        private const val MATCH_WINDOW_MS = 3 * 60_000L
-
-        /**
-         * 基线里已经包含本次账单时，只接受「离关水时刻这么近」的那笔。
-         *
-         * 检测关水靠每分钟一次的轮询，最多晚 60 秒，所以放到 90 秒；
-         * 再往前就可能是上一轮的旧账了。
-         */
-        private const val BASELINE_TIGHT_MS = 90_000L
-
-        /** 设备名比较时忽略的字符：空白与常见分隔符。 */
-        private val DEVICE_NAME_NOISE = Regex("""[\s\-_·（）()【】\[\]]""")
-
-        private const val ACTION_FINISH = "com.life798.mini.action.SESSION_FINISH"
+        private const val BILL_POLL_INTERVAL_MS = 3_000L
+        private const val BILL_POLL_BUDGET_MS = 45_000L
+        private const val BILL_DETAIL_BUDGET_MS = 5_000L
 
         /** 广播：会话已结束，界面要把「正在使用」卡片收掉。 */
         const val ACTION_SESSION_ENDED = "com.life798.mini.action.SESSION_ENDED"
 
         const val EXTRA_DEVICE_ID = "device_id"
+        const val EXTRA_STARTED_AT = "started_at"
 
         /** 有会话开始时调用。重复调用是安全的 —— 服务只是重建一遍通知。 */
-        fun start(ctx: Context) {
+        fun start(ctx: Context) = start(ctx, null)
+
+        private fun start(ctx: Context, action: String?) {
             runCatching {
                 ContextCompat.startForegroundService(
                     ctx,
-                    Intent(ctx, SessionWatchService::class.java)
+                    Intent(ctx, SessionWatchService::class.java).setAction(action)
                 )
             }.onFailure { AppLog.w(TAG, "启动看护失败: ${it.message}") }
         }
 
-        /** 界面里点了关水：立刻进结算流程（而不是直接停服务，否则没有费用通知）。 */
-        fun finish(ctx: Context) {
-            runCatching {
-                ContextCompat.startForegroundService(
-                    ctx,
-                    Intent(ctx, SessionWatchService::class.java).setAction(ACTION_FINISH)
-                )
-            }.onFailure { AppLog.w(TAG, "启动结算失败: ${it.message}") }
+        /** 从可见界面恢复遗留的待结算任务，空闲时不启动服务。 */
+        fun resumeSettlement(ctx: Context) {
+            if (DeviceSessionStore(ctx).pending().isNotEmpty()) start(ctx, ACTION_RESUME_SETTLEMENT)
         }
     }
 }

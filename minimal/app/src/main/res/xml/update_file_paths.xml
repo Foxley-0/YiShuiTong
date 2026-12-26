@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 仅向系统安装器开放私有更新目录 filesDir/updates/，不暴露外部存储或其它目录 -->
+<paths>
+    <files-path
+        name="update_apks"
+        path="updates/" />
+</paths>

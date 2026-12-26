@@ -1,5 +1,6 @@
 package com.life798.mini.ui.devicecard
 
+import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
@@ -7,7 +8,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -25,6 +25,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
+import com.life798.mini.ui.motion.AppMotion
+import com.life798.mini.ui.motion.pressMotion
 import kotlinx.coroutines.delay
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.Text
@@ -56,33 +61,19 @@ fun DeviceCard(
     leading: (@Composable () -> Unit)? = null,
     trailing: (@Composable () -> Unit)? = null,
     showChevron: Boolean = true,
+    enabled: Boolean = true,
     onClick: () -> Unit,
 ) {
     val cs = MiuixTheme.colorScheme
-    // 淋浴/饮水按秒走；洗衣机按分钟走（「预计剩余 12 分钟」一分钟才变一次，
-    // 每秒重组没有意义）。
-    val perSecond = item.startedAt != null &&
-        !(item.kind == DeviceKind.WASHER && item.endAt != null)
-    val perMinute = item.kind == DeviceKind.WASHER && item.endAt != null
-    val ticking = perSecond || perMinute
-    val now by produceState(
-        initialValue = System.currentTimeMillis(),
-        key1 = item.startedAt,
-        key2 = item.endAt,
-        key3 = ticking,
-    ) {
-        while (ticking) {
-            value = System.currentTimeMillis()
-            delay(if (perMinute) 60_000L else 1_000L)
-        }
-    }
 
     Row(
         modifier = modifier
             .fillMaxWidth()
+            .pressMotion(scale = 0.98f, enabled = enabled)
             .clip(RoundedCornerShape(cornerRadius))
             .background(containerColor)
-            .clickable(onClick = onClick)
+            .clickable(enabled = enabled, onClick = onClick)
+            .animateContentSize(AppMotion.layout())
             .padding(horizontal = 14.dp, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -130,17 +121,7 @@ fun DeviceCard(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
-            val sub = subtitleOf(item, now)
-            if (sub != null) {
-                Spacer(Modifier.height(2.5.dp))
-                Text(
-                    text = sub,
-                    color = cs.onSurfaceVariantSummary,
-                    fontSize = 11.5.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
+            DeviceSubtitle(item)
         }
 
         if (item.badge != null) {
@@ -165,15 +146,20 @@ fun DeviceCard(
 
             showChevron -> {
                 Spacer(Modifier.width(8.dp))
-                Icon(
-                    imageVector = MiuixIcons.ChevronForward,
-                    contentDescription = null,
-                    modifier = Modifier.size(16.dp),
-                    tint = cs.onSurfaceVariantSummary
-                )
+                DeviceChevron()
             }
         }
     }
+}
+
+@Composable
+internal fun DeviceChevron() {
+    Icon(
+        imageVector = MiuixIcons.ChevronForward,
+        contentDescription = null,
+        modifier = Modifier.size(16.dp),
+        tint = MiuixTheme.colorScheme.onSurfaceVariantSummary
+    )
 }
 
 /** 类型 → 图标。加新设备只改这一处。 */
@@ -181,22 +167,44 @@ private fun iconOf(kind: DeviceKind): ImageVector = when (kind) {
     DeviceKind.DRINK -> DeviceIcons.Drink
     DeviceKind.SHOWER -> DeviceIcons.Shower
     DeviceKind.WASHER -> DeviceIcons.Washer
+    DeviceKind.BIKE -> DeviceIcons.Bike
     DeviceKind.WASHER_DONE -> DeviceIcons.Warning
 }
 
-/**
- * 副行文字。
- *
- * 「正在使用」的计时优先于任何静态副行 —— 同一张卡在三个地方，只有这一行的内容不同。
- */
-private fun subtitleOf(item: DeviceCardItem, now: Long): String? {
-    // 洗衣机：用户关心「还要等多久」，不是「洗了多久」，也不只是一个时间点
-    if (item.kind == DeviceKind.WASHER && item.endAt != null) {
-        return washerRemainText(item.endAt, now)
+/** 只有副行读取时钟。后台暂停，静态副行不启动计时协程。 */
+@Composable
+private fun DeviceSubtitle(item: DeviceCardItem) {
+    val subtitle = when {
+        item.kind == DeviceKind.WASHER && item.endAt != null ->
+            washerRemainText(item.endAt, clockMillis(60_000L))
+        item.startedAt != null -> {
+            val label = item.subtitle ?: "正在使用"
+            "$label · ${elapsedLabel(clockMillis(1_000L) - item.startedAt)}"
+        }
+        else -> item.subtitle ?: return
     }
-    val startedAt = item.startedAt
-    if (startedAt != null) return "正在使用 · ${elapsedLabel(now - startedAt)}"
-    return item.subtitle
+    Text(
+        text = subtitle,
+        modifier = Modifier.padding(top = 2.5.dp),
+        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+        fontSize = 11.5.sp,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis
+    )
+}
+
+@Composable
+private fun clockMillis(interval: Long): Long {
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val now by produceState(System.currentTimeMillis(), lifecycle, interval) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                value = System.currentTimeMillis()
+                delay(interval)
+            }
+        }
+    }
+    return now
 }
 
 /**
@@ -228,11 +236,15 @@ private fun clockLabel(at: Long): String =
 /** 已用时长：HH:mm:ss。时钟回拨/设备刚启动时按 0 处理，不显示负数。 */
 private fun elapsedLabel(elapsedMs: Long): String {
     val total = (elapsedMs / 1000L).coerceAtLeast(0L)
-    return String.format(
-        java.util.Locale.US,
-        "%02d:%02d:%02d",
-        total / 3600,
-        total % 3600 / 60,
-        total % 60
-    )
+    return buildString(8) {
+        val hours = total / 3600
+        val minutes = total / 60 % 60
+        val seconds = total % 60
+        if (hours < 10) append('0')
+        append(hours).append(':')
+        if (minutes < 10) append('0')
+        append(minutes).append(':')
+        if (seconds < 10) append('0')
+        append(seconds)
+    }
 }

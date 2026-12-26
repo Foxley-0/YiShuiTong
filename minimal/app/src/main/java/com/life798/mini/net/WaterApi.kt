@@ -231,8 +231,7 @@ class WaterApi(
                     // 0 元是「启动了但没出水」的空账单，抓包实证：out 全程不变，用量 0 升
                     if (payment <= 0.0) continue
                     // utime 是结算时刻，ctime 是创建时刻；结算时刻更贴近实际用水结束
-                    val at = item.optLong("utime", 0L).takeIf { it > 0L }
-                        ?: item.optLong("ctime", 0L)
+                    val at = item.billTimeMillis()
                     if (at <= 0L) continue
                     add(
                         BillRecord(
@@ -273,8 +272,7 @@ class WaterApi(
                     val id = item.optString("id")
                     if (id.isBlank()) continue
                     // utime 是结算时刻，ctime 是创建时刻；结算时刻更贴近实际用水结束
-                    val at = item.optLong("utime", 0L).takeIf { it > 0L }
-                        ?: item.optLong("ctime", 0L)
+                    val at = item.billTimeMillis()
                     if (at <= 0L) continue
                     add(
                         SettleBill(
@@ -292,6 +290,9 @@ class WaterApi(
             }
         }
     }
+
+    private fun JSONObject.billTimeMillis(): Long =
+        waterBillTimeMillis(optLong("utime"), optLong("ctime"))
 
     /** 账单里的设备编号：`dev.id` 优先，其余是列表层的常见别名。 */
     private fun deviceIdOf(item: JSONObject, data: JSONObject?): String? {
@@ -327,8 +328,7 @@ class WaterApi(
                 ?.takeIf { it >= 0.0 }
             val secs = dev?.optJSONObject("gene")?.optDouble("secs", -1.0)
                 ?.takeIf { it >= 0.0 }
-            val at = bill.optLong("utime", 0L).takeIf { it > 0L }
-                ?: bill.optLong("ctime", 0L)
+            val at = bill.billTimeMillis()
             BillRecord(
                 id = bill.optString("id").ifBlank { billId },
                 at = at,
@@ -364,20 +364,23 @@ class WaterApi(
         }
 
     private fun <T> call(req: Request, transform: (JSONObject) -> T): ApiResult<T> {
-        val query = req.url.query
-        val target = req.url.encodedPath + if (query.isNullOrBlank()) "" else "?$query"
+        val target = req.url.encodedPath
         AppLog.d("Api", "${req.method} $target")
 
         val response: Response = try {
             client.newCall(req).execute()
         } catch (e: Exception) {
-            AppLog.e("Api", "请求失败 $target", e)
+            AppLog.w("Api", "网络请求失败 $target (${e.javaClass.simpleName})")
             return ApiResult.Err("网络异常：${e.message ?: "无法连接服务器"}")
         }
 
         return response.use { resp ->
             val text = resp.body?.string().orEmpty()
-            AppLog.d("Api", "← ${resp.code} ${AppLog.preview(text, 300)}")
+            AppLog.d("Api", "$target HTTP ${resp.code}")
+            if (!resp.isSuccessful) {
+                AppLog.w("Api", "HTTP 请求失败 $target status=${resp.code}")
+                return@use ApiResult.Err("HTTP ${resp.code}")
+            }
 
             if (text.isBlank()) {
                 AppLog.w("Api", "响应为空 HTTP ${resp.code}")
@@ -404,13 +407,13 @@ class WaterApi(
                     -82 -> "需要支付"
                     else -> raw.ifBlank { "请求失败（code=$code）" }
                 }
-                AppLog.w("Api", "业务失败 code=$code msg=$raw")
+                AppLog.w("Api", "业务失败 $target code=$code")
                 return@use ApiResult.Err(msg, code)
             }
             try {
                 ApiResult.Ok(transform(json))
             } catch (e: Exception) {
-                AppLog.e("Api", "数据解析异常", e)
+                AppLog.w("Api", "数据解析异常 $target (${e.javaClass.simpleName})")
                 ApiResult.Err(e.message ?: "数据异常")
             }
         }
@@ -467,4 +470,14 @@ data class SettleBill(
 ) {
     /** 是否是用水单。没有 `cata` 的老数据按用水处理，避免把账单全漏掉。 */
     val isWater: Boolean get() = type == 91 && (cata == null || cata == 6)
+}
+
+/** 798 的时间戳有秒和毫秒两种，账单模型统一使用 Unix 毫秒。 */
+internal fun waterBillTimeMillis(utime: Long, ctime: Long): Long {
+    val at = utime.takeIf { it > 0L } ?: ctime
+    return when {
+        at <= 0L -> 0L
+        at < 100_000_000_000L -> at * 1000L
+        else -> at
+    }
 }
